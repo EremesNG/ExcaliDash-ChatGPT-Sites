@@ -142,6 +142,13 @@ aplicación sigue siendo `v0.7.0`. Las próximas sincronizaciones pueden usar
 `git merge upstream/main`, resolviendo `backend/` → `upstream-backend/` y
 `docs/` → `upstream-docs/`, y adaptando `frontend/` y el Worker.
 
+### Historial de upstream registrado (5 de diciembre de 2026)
+
+Se registra `upstream/main` en `c1013c0de630b3efeea6a11851adc039c2d2afe3` mediante
+un merge `-s ours`. Los cuatro commits posteriores al registro anterior solo
+cambian documentación: `upstream-docs/` reproduce `docs/` de ese commit y se
+conserva el `README.md` de Sites. La versión de la aplicación sigue siendo `v0.7.0`.
+
 ## 0.6.7 — 30 de octubre de 2026
 
 Tag: v0.6.7. Commit: 0f9be2d8649be7650e6bee2844739c584fa76c35.
