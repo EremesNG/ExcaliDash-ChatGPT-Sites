@@ -25,8 +25,8 @@ importan ni restauran datos sobre cuentas de producción.
 ## Actualizar el editor Excalidraw
 
 El editor se actualiza por separado de ExcaliDash. El pin actual es
-`@excalidraw/excalidraw@0.18.0-9c2e462`, build de excalidraw.com del 21 de noviembre de
-2026 (rama `release`, commit `9c2e462ec23e54c4cf0493328840d6a27191c674`, canal npm
+`@excalidraw/excalidraw@0.18.0-4372494`, build de excalidraw.com del 4 de diciembre de
+2026 (rama `release`, commit `4372494df0805507ec302026cdc69ae76b9304dc`, canal npm
 `next`). No se sigue un tag móvil ni se actualiza automáticamente.
 
 1. Consultar `https://excalidraw.com/version.json` o ejecutar desde la raíz:
@@ -111,6 +111,19 @@ El editor se actualiza por separado de ExcaliDash. El pin actual es
    previa, siguiendo [DEPLOYMENT.md](DEPLOYMENT.md).
 8. Mantener los bumps del editor separados de las actualizaciones de ExcaliDash:
    un cambio revisado por cada bump, con pin exacto y procedencia actualizada.
+
+## Editor Excalidraw 0.18.0-4372494 — 5 de diciembre de 2026
+
+Sustituye a `0.18.0-9c2e462` y coincide con npm `next` y con la build de
+excalidraw.com `2026-12-04T16:38:34Z-4372494`. El editor reorganiza sus controles,
+mejora el pegado multilínea y los enlaces de flechas acodadas, y ofrece la escala
+de pantalla en la exportación de imágenes. Sites conserva React 18.3.1 y no
+activa proveedores de fuentes externas. ExcaliDash sigue en `v0.7.0`, sin
+migraciones D1 ni cambios en el almacenamiento.
+
+Antes de publicar, exporta un respaldo `.excalidash` y guárdalo fuera del
+repositorio. Volver al editor anterior puede perder datos de dibujos que usen
+propiedades o tipos nuevos: revertir el código no convierte ni restaura esos datos.
 
 ## 0.7.0 — 22 de noviembre de 2026
 
