@@ -1,4 +1,3 @@
-import { translate } from "../i18n";
 import {
   readImageCompressionEnabled,
   readImageCompressionThresholdMb,
@@ -50,7 +49,7 @@ const loadImageFromDataUrl = async (
   }
   return new Promise((resolve, reject) => {
     image.onload = () => resolve(image);
-    image.onerror = () => reject(new Error(translate("importExport.image.decodeFailed")));
+    image.onerror = () => reject(new Error("Failed to decode image data"));
     image.src = dataURL;
   });
 };
@@ -84,7 +83,7 @@ const drawToCanvas = (
   canvas.height = height;
   const context = canvas.getContext("2d");
   if (!context) {
-    throw new Error(translate("importExport.image.canvasFailed"));
+    throw new Error("Failed to get canvas context for image compression");
   }
   context.drawImage(image, 0, 0, width, height);
   return canvas;

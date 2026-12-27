@@ -4,7 +4,7 @@ import {
   applyUploadedFileRefs,
   getElementOrder,
   getFilesDelta,
-  withSavedImageStatus,
+  getImageElementStatus,
 } from "./shared";
 import type { UploadedFileRefs } from "./shared";
 
@@ -25,9 +25,10 @@ type UseEditorBroadcastParams = {
     files?: Record<string, any>,
   ) => void;
   debouncedSavePreview: (drawingId: string) => void;
-  hasElementChanged: (element: any) => boolean;
+  hasElementChanged: (element: any, status?: unknown) => boolean;
   recordElementVersion: (element: any) => void;
   markSceneChanged: () => void;
+  onElementsSent?: (elements: readonly any[]) => void;
 };
 
 export const useEditorBroadcast = ({
@@ -45,6 +46,7 @@ export const useEditorBroadcast = ({
   hasElementChanged,
   recordElementVersion,
   markSceneChanged,
+  onElementsSent,
 }: UseEditorBroadcastParams) => {
   const timeoutRef = useRef<number | null>(null);
   const lastRunAtRef = useRef(0);
@@ -68,8 +70,10 @@ export const useEditorBroadcast = ({
           }
           orderIndex += 1;
         }
-        const change = withSavedImageStatus(element, nextFiles);
-        if (hasElementChanged(change)) {
+        const status = getImageElementStatus(element, nextFiles);
+        if (hasElementChanged(element, status)) {
+          const change =
+            status === element.status ? element : { ...element, status };
           changes.push(change);
           recordElementVersion(change);
         }
@@ -91,6 +95,7 @@ export const useEditorBroadcast = ({
         markSceneChanged();
         // Peers receive refs for any uploaded image (KB, not MB over the
         // socket); their rehydrate path already fetches `/api/files/...` refs.
+        onElementsSent?.(changes);
         socketRef.current?.emit("element-update", {
           drawingId,
           elements: changes,
@@ -119,6 +124,7 @@ export const useEditorBroadcast = ({
       latestFilesRef,
       recordElementVersion,
       markSceneChanged,
+      onElementsSent,
       socketRef,
       socketMeRef,
       uploadedRefs,

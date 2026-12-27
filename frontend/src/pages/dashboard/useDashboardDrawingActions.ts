@@ -1,5 +1,3 @@
-import { getApiErrorMessage } from "../../utils/getApiErrorMessage";
-import { useLocale } from "../../context/useLocale";
 import React, { useCallback, useLayoutEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import type { NavigateFunction } from "react-router-dom";
@@ -7,6 +5,12 @@ import * as api from "../../api";
 import type { Collection, DrawingSummary } from "../../types";
 import type { DrawingSortField, SortDirection } from "../../api";
 import { mutateDashboardDrawings, sortDrawings } from "./useDashboardData";
+import { scopePreviewSvgIds } from "../../utils/previewSvg";
+import { useLocale } from "../../context/useLocale";
+
+const scopeDragPreview = (svg: string | undefined) =>
+  svg ? scopePreviewSvgIds(svg, "drag-") : svg;
+
 type UseDashboardDrawingActionsParams = {
   listKey: string;
   sortField: DrawingSortField;
@@ -18,6 +22,7 @@ type UseDashboardDrawingActionsParams = {
   selectedIds: Set<string>;
   setSelectedIds: React.Dispatch<React.SetStateAction<Set<string>>>;
   setTotalCount: React.Dispatch<React.SetStateAction<number>>;
+  showHidden: boolean;
   uploadFiles: (files: File[], collectionId: string | null) => Promise<void>;
   refreshDrawings: () => Promise<void>;
   refreshCurrentDrawings: () => Promise<void>;
@@ -53,6 +58,7 @@ export const useDashboardDrawingActions = ({
   selectedIds,
   setSelectedIds,
   setTotalCount,
+  showHidden,
   uploadFiles,
   refreshDrawings,
   refreshCurrentDrawings,
@@ -102,14 +108,15 @@ export const useDashboardDrawingActions = ({
   const handleCreateDrawing = async () => {
     if (isTrashView || isSharedView) return;
     if (isSharedCollection && currentCollection?.sharedRole !== "edit") {
-      handleViewerActionError(t("dashboard.actions.viewerCreate"));
+      handleViewerActionError(t("dashboard.viewerCannotCreate"));
       return;
     }
     try {
       const targetCollectionId =
         selectedCollectionId === undefined ? null : selectedCollectionId;
       const { id } = await mutateDashboardDrawings(
-        () => api.createDrawing(t("dashboard.actions.untitledDrawing"), targetCollectionId),
+        () =>
+          api.createDrawing(t("dashboard.untitledDrawing"), targetCollectionId),
         { changesExisting: false },
       );
       navigate(`/editor/${id}`);
@@ -129,7 +136,7 @@ export const useDashboardDrawingActions = ({
   const handleImportDrawings = async (files: FileList | null) => {
     if (!files || isTrashView || isSharedView) return;
     if (isSharedCollection && currentCollection?.sharedRole !== "edit") {
-      handleViewerActionError(t("dashboard.actions.viewerImport"));
+      handleViewerActionError(t("dashboard.viewerCannotImport"));
       return;
     }
     const targetCollectionId =
@@ -238,7 +245,7 @@ export const useDashboardDrawingActions = ({
 
   const permanentlyDeleteDrawings = async (ids: string[]) => {
     if (!isTrashView || ids.length === 0) return;
-    let restoredElsewhere: string | null = null;
+    let restoredElsewhere = false;
     const deletedIds = new Set<string>();
     await changeDrawings(
       () =>
@@ -250,7 +257,7 @@ export const useDashboardDrawingActions = ({
             })
             .catch((error) => {
               if (api.isAxiosError(error) && error.response?.status === 409) {
-                restoredElsewhere = getApiErrorMessage(error, t("dashboard.actions.restoredElsewhere"));
+                restoredElsewhere = true;
                 return;
               }
               throw error;
@@ -264,7 +271,7 @@ export const useDashboardDrawingActions = ({
       );
     }
     if (restoredElsewhere) {
-      handleViewerActionError(restoredElsewhere);
+      handleViewerActionError(t("dashboard.restoredElsewhere"));
     }
   };
 
@@ -291,13 +298,39 @@ export const useDashboardDrawingActions = ({
   const handleHideSharedDrawing = useCallback(
     async (id: string) => {
       if (!isCurrentDrawing(id)) return;
-      removeDrawings(new Set([id]));
+      if (showHidden) {
+        applyDrawingChanges((drawing) =>
+          drawing.id === id ? { ...drawing, hidden: true } : drawing,
+        );
+      } else {
+        removeDrawings(new Set([id]));
+      }
       await changeDrawings(
         () => api.setSharedDrawingHidden(id, true),
         "Failed to hide shared drawing:",
       );
     },
-    [changeDrawings, isCurrentDrawing, removeDrawings],
+    [
+      applyDrawingChanges,
+      changeDrawings,
+      isCurrentDrawing,
+      removeDrawings,
+      showHidden,
+    ],
+  );
+
+  const handleUnhideSharedDrawing = useCallback(
+    async (id: string) => {
+      if (!isCurrentDrawing(id)) return;
+      applyDrawingChanges((drawing) =>
+        drawing.id === id ? { ...drawing, hidden: false } : drawing,
+      );
+      await changeDrawings(
+        () => api.setSharedDrawingHidden(id, false),
+        "Failed to unhide shared drawing:",
+      );
+    },
+    [applyDrawingChanges, changeDrawings, isCurrentDrawing],
   );
 
   const duplicateDrawings = useCallback(
@@ -349,7 +382,7 @@ export const useDashboardDrawingActions = ({
       if (libFiles.length > 0) {
         setShowImportError({
           isOpen: true,
-          message: t("dashboard.actions.libraryImportUnsupported"),
+          message: t("dashboard.errors.libraryImportUnsupported"),
         });
       }
       const drawingFiles = files.filter(
@@ -383,7 +416,7 @@ export const useDashboardDrawingActions = ({
           drawings: dragged.slice(0, 3).map((drawing) => ({
             ...drawing,
             // The card stays mounted; give this copy its own SVG ids.
-            preview: drawingPreviews.current.get(drawing.id),
+            preview: scopeDragPreview(drawingPreviews.current.get(drawing.id)),
           })),
         });
       });
@@ -422,6 +455,7 @@ export const useDashboardDrawingActions = ({
     handleRenameDrawing,
     handleDeleteDrawing,
     handleHideSharedDrawing,
+    handleUnhideSharedDrawing,
     executePermanentDelete,
     handleBulkDeleteClick,
     executeBulkPermanentDelete,

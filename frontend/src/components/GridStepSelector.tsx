@@ -28,7 +28,7 @@ export const GridStepSelector: React.FC<GridStepSelectorProps> = ({
   onChange,
 }) => {
   const { t } = useLocale();
-  const label = t("editor.grid.step");
+  const label = t("sites.grid.step");
 
   const handleChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const parsed = Number.parseInt(e.target.value, 10);

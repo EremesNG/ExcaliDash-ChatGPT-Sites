@@ -1,4 +1,5 @@
 import { restoreAppState } from "@excalidraw/excalidraw";
+import type { SceneBase } from "./sceneBase";
 
 // Only share drawing settings. Sites owns gridStep and theme via account
 // preferences, and passes the preferred language as `langCode`, not scene data.
@@ -8,41 +9,44 @@ const RECONCILED_APP_STATE_KEYS = [
   "gridModeEnabled",
 ] as const;
 
-export const getCanonicalSceneAppState = (appState: Record<string, unknown>) => {
+type AppStateRecord = Record<string, unknown>;
+
+const isPlainObject = (value: unknown): value is AppStateRecord =>
+  Object.prototype.toString.call(value) === "[object Object]";
+
+const getCanonicalSceneAppState = (appState: AppStateRecord) => {
   const sceneSettings = Object.fromEntries(
     RECONCILED_APP_STATE_KEYS.map((key) => [key, appState[key] ?? undefined]),
   );
-  const restored = restoreAppState(sceneSettings, null);
-  return {
-    viewBackgroundColor: restored.viewBackgroundColor,
-    gridSize: restored.gridSize,
-    gridModeEnabled: restored.gridModeEnabled,
-  };
+  const { viewBackgroundColor, gridSize, gridModeEnabled } = restoreAppState(
+    sceneSettings,
+    null,
+  );
+  return { viewBackgroundColor, gridSize, gridModeEnabled };
 };
 
-export const mergePersistedAppState = (
-  base: Record<string, unknown>,
-  local: Record<string, unknown>,
+/**
+ * Settings to apply from a newer saved scene. Upstream lets the saved scene
+ * win; Sites keeps a setting changed locally since `base`, the last scene both
+ * sides agreed on, so an unsaved background or grid edit is not undone.
+ * Without usable remote settings, nothing changes.
+ */
+export const mergeRemoteAppState = (
+  base: SceneBase | null | undefined,
+  local: AppStateRecord,
   remote: unknown,
-) => {
-  const patch: Record<string, unknown> = {};
-  if (!remote || typeof remote !== "object" || Array.isArray(remote)) {
-    return { nextBase: base, patch };
-  }
-  const prototype = Object.getPrototypeOf(remote);
-  if (prototype !== Object.prototype && prototype !== null) {
-    return { nextBase: base, patch };
-  }
-  // A valid remote snapshot replaces persisted settings: omitted keys restore to defaults.
-  const baseState = getCanonicalSceneAppState(base);
+): AppStateRecord => {
+  if (!isPlainObject(remote)) return {};
   const localState = getCanonicalSceneAppState(local);
-  const remoteState = getCanonicalSceneAppState(remote as Record<string, unknown>);
-  for (const key of RECONCILED_APP_STATE_KEYS) {
-    const localChanged = localState[key] !== baseState[key];
-    if (!localChanged && localState[key] !== remoteState[key]) {
-      patch[key] = remoteState[key];
-    }
-  }
-  // Track what the peer committed, not the merged view with unsaved edits.
-  return { nextBase: remoteState, patch };
+  const remoteState = getCanonicalSceneAppState(remote);
+  const baseState = base
+    ? getCanonicalSceneAppState(JSON.parse(base.appState))
+    : localState;
+  return Object.fromEntries(
+    RECONCILED_APP_STATE_KEYS.filter(
+      (key) =>
+        localState[key] === baseState[key] &&
+        localState[key] !== remoteState[key],
+    ).map((key) => [key, remoteState[key]]),
+  );
 };

@@ -19,7 +19,7 @@ resolve a concrete missing fact; do not reread the entire repository.
 | Task | Start here | Relevant code / checks |
 | --- | --- | --- |
 | SPA, editor, transport, upstream compatibility | [docs/ADAPTATION.md](docs/ADAPTATION.md) | `frontend/src/`, `frontend/tests/` |
-| UI text, language selection, localized errors | [docs/ADAPTATION.md#localización](docs/ADAPTATION.md#localización) | `frontend/src/locales/`, `frontend/src/i18n.ts`, `server/error-codes.ts`, `frontend/tests/i18n*.test.tsx` |
+| UI text, language selection, localized errors | [docs/ADAPTATION.md#localización](docs/ADAPTATION.md#localización) | `frontend/src/i18n/sites/`, `frontend/src/i18n/registry.ts`, `server/error-codes.ts`, `frontend/tests/sites-i18n.test.tsx` |
 | API, identity, ownership, persistence | [docs/ADAPTATION.md](docs/ADAPTATION.md) | `worker/index.ts`, `server/api.ts`, `db/`, `tests/adapter.integration.mjs` |
 | Build, preview, migrations, publishing | [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) | `scripts/`, `vite.config.ts`, `drizzle/`, `.openai/hosting.json` |
 | Original upstream behavior | [upstream-docs/](upstream-docs/) | `upstream-backend/` is reference-only; check current adapter behavior separately |
@@ -68,15 +68,15 @@ and frontend React/Tailwind versions.
 ## Excalidraw editor
 
 Pin exact published versions only, never ranges or moving dist-tags. The current
-pin is `@excalidraw/excalidraw@0.18.0-6917251`, independent of ExcaliDash 0.7.0.
+pin is `@excalidraw/excalidraw@0.18.0-6917251`, independent of ExcaliDash 0.8.0.
 Provenance lives in the `editor` block of `upstream.json`; follow the
 [editor update procedure](docs/UPDATES.md#actualizar-el-editor-excalidraw), including
 backup-before-publish and the lossy rollback caveat. Keep editor bumps separate.
 
 `npm run check:editor-upstream` checks local consistency and reports upstream drift;
 append `-- --offline` for the CI consistency-only check. Only local inconsistency
-fails the check. Use `npx -y npm@10.9.2 --prefix frontend ...` for frontend installs
-and lockfile changes. The adapter's only outbound fetch is the server-side
+fails the check. For frontend dependency changes run `npx -y npm@10.9.2 install` from
+`frontend/`; with `--prefix` from the root it adds the root package as a dependency. The adapter's only outbound fetch is the server-side
 excalidraw.com comparison behind authenticated `GET /api/system/editor`.
 
 ## Development and generated files
@@ -177,11 +177,11 @@ do not run builds or migrations merely to discover their behavior.
 
 - Match surrounding formatting; there is no Prettier configuration to apply.
 - Use PascalCase for components and `use*` names for hooks.
-- New Sites UI text needs `en` and `es` keys in the relevant
-  `frontend/src/locales/` area module and a focused test; TypeScript enforces Spanish
-  completeness. Follow the dictionary convention in [ADAPTATION.md](docs/ADAPTATION.md#localización).
+- New Sites UI text needs a key in every `frontend/src/i18n/sites/` locale and a
+  focused test; TypeScript enforces completeness. Leave upstream's
+  `frontend/src/i18n/locales/` untouched. Follow the convention in [ADAPTATION.md](docs/ADAPTATION.md#localización).
 - New adapter error text needs a stable code in `server/error-codes.ts` and matching
-  translations in `frontend/src/locales/errors.ts`; cover the response in
+  `errors.<CODE>` translations in `frontend/src/i18n/sites/`; cover the response in
   `tests/adapter.integration.mjs`.
 - Both root and frontend TypeScript are strict; frontend also checks unused locals
   and parameters. Root `@/*` imports resolve from the repository root.

@@ -107,7 +107,7 @@ describe("Sites drawing transport", () => {
   it("requests minimal save metadata and retries unsupported gzip as JSON", async () => {
     const put = vi.spyOn(api, "put")
       .mockRejectedValueOnce({ isAxiosError: true, response: { status: 415 } })
-      .mockResolvedValueOnce({ data: { id: "board", version: 2, updatedAt: 1000 } });
+      .mockResolvedValueOnce({ data: { id: "board", version: 2, updatedAt: new Date(1000).toISOString() } });
     const name = "a".repeat(70_000);
     await expect(saveDrawing("board", { name, expectedVersion: 1 })).resolves.toEqual({ id: "board", version: 2, updatedAt: 1000 });
     expect(put).toHaveBeenNthCalledWith(1, "/drawings/board", expect.any(Blob), { headers: { "Content-Type": "application/json", Prefer: "return=minimal", "Content-Encoding": "gzip" } });

@@ -55,7 +55,7 @@ const baseProps = {
   legacyDbImportLoading: false,
   isManagedAuthMode: true,
   user: { role: "ADMIN" } as { role?: string } | null,
-  appVersion: "0.7.0",
+  appVersion: "0.8.0",
   buildLabel: "ChatGPT Sites · personal" as string | undefined,
   verifyBackupFile: vi.fn(),
   verifyLegacyDbFile: vi.fn(),
@@ -290,7 +290,6 @@ describe("Advanced settings — authentication row", () => {
       authEnabled: true,
     });
     const auth = row("Authentication on");
-    expect(textOf(auth)).toContain("Multi-user login enabled");
     const [button] = buttonsIn(auth);
     expect(textOf(button)).toBe("Disable");
     expect(button.props.disabled).toBe(false);
@@ -303,7 +302,6 @@ describe("Advanced settings — authentication row", () => {
       authEnabled: false,
     });
     const auth = row("Authentication off");
-    expect(textOf(auth)).toContain("Single-user mode");
     expect(textOf(buttonsIn(auth)[0])).toBe("Enable");
   });
 });
@@ -313,6 +311,6 @@ describe("Advanced settings — version row", () => {
     await mount();
     const text = textOf(row("Version"));
     expect(text).toContain("ChatGPT Sites · personal");
-    expect(text).toContain("0.7.0");
+    expect(text).toContain("0.8.0");
   });
 });

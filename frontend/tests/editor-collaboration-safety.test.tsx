@@ -1,3 +1,5 @@
+import { createSceneBase, diffElements, matchesScene, prepareScenePatch } from "../src/pages/editor/sceneBase";
+import { createLocalEdits } from "../src/pages/editor/localEdits";
 import { getElementOrder } from "../src/pages/editor/shared";
 import React, { useLayoutEffect } from "react";
 import { act, create, type ReactTestRenderer } from "react-test-renderer";
@@ -169,6 +171,7 @@ const makeHarness = () => {
     excalidrawAPI: ref(editor),
     recordElementVersion: vi.fn(),
     onAccessDenied: vi.fn(),
+    localEdits: createLocalEdits(),
   };
   function Harness({ drawingId = "drawing" }: { drawingId?: string }) {
     useEditorCollaboration({ ...input, drawingId });
@@ -373,6 +376,15 @@ describe("outgoing element changes", () => {
     expect(h.socket.emit).not.toHaveBeenCalled();
     expect(h.save).not.toHaveBeenCalled();
   });
+  it("ignores the empty values the editor fills in when a drawing opens", async () => {
+    const h = makeBroadcastHarness();
+    await mount(h.Harness);
+    const { link: _link, ...stored } = element("local", 1, { boundElements: null, link: null });
+    h.record(stored);
+    await act(async () => h.broadcast({ ...stored, boundElements: [], groupIds: [], link: null }));
+    expect(h.socket.emit).not.toHaveBeenCalled();
+    expect(h.save).not.toHaveBeenCalled();
+  });
   it("detects nested edits even when an element object is reused", async () => {
     const h = makeBroadcastHarness();
     await mount(h.Harness);
@@ -450,6 +462,19 @@ describe("remote collaboration staging", () => {
       expect(h.refs.latestElementsRef.current).toEqual([edited]);
     },
   );
+  it.each([
+    ["adopts the order of a peer's new element", ["local"], ["local", "peer"]],
+    ["keeps an unsent local reorder pending", ["other", "local"], ["other", "local"]],
+  ])("%s", async (_name, synced, expected) => {
+    const h = makeHarness();
+    await mount(h.Harness);
+    h.setLive([element("local", 1)]);
+    h.refs.lastSyncedElementOrderRef.current = synced;
+    sockets[0].handlers.get("element-update")({ elements: [element("peer", 1)] });
+    await flushFrames();
+    expect(getElementOrder(h.refs.latestElementsRef.current)).toEqual(["local", "peer"]);
+    expect(h.refs.lastSyncedElementOrderRef.current).toEqual(expected);
+  });
   it("keeps the newest delta when an older packet arrives before the animation flush", async () => {
     const h = makeHarness();
     await mount(h.Harness);
@@ -777,6 +802,7 @@ describe("remote collaboration staging", () => {
   });
   it("keeps the canvas and selector on the account grid step after a peer save", async () => {
     const h = makeHarness();
+    Object.assign(h.input, { currentDrawingVersionRef: ref(1) });
     function Harness() {
       const [gridStep, setGridStep] = React.useState(5);
       useEditorGridStep({ ...h.input, gridStep });
@@ -806,14 +832,21 @@ describe("remote collaboration staging", () => {
     await flushFrames();
 
     expect(h.editor.getSceneElementsIncludingDeleted()).toEqual([element("peer", 2)]);
-    expect(h.editor.updateScene.mock.calls.every(([scene]) => !("appState" in scene))).toBe(true);
+    // The peer's canvas settings apply; its account preferences do not.
+    expect(h.editor.getAppState()).toMatchObject({
+      viewBackgroundColor: "#aabbcc", gridSize: 40, gridModeEnabled: true,
+    });
     expect(selector().props.value).toBe(5);
     expect(h.editor.getAppState().gridStep).toBe(5);
     expect(h.editor.getAppState()).not.toHaveProperty("theme");
     expect(h.editor.getAppState()).not.toHaveProperty("langCode");
   });
-  it("catches up the peer shape on join without applying peer canvas settings", async () => {
+  it("keeps an unsaved local canvas setting while catching up the peer's on join", async () => {
     const h = makeHarness();
+    Object.assign(h.input, {
+      currentDrawingVersionRef: ref(1),
+      sceneBaseRef: ref(createSceneBase(1, [], { viewBackgroundColor: "#ffffff", gridSize: 20 }, {})),
+    });
     await mount(h.Harness);
     h.setAppState({ viewBackgroundColor: "#ff0000", gridSize: 20 });
     vi.mocked(api.getDrawing).mockResolvedValueOnce({
@@ -830,7 +863,7 @@ describe("remote collaboration staging", () => {
 
     expect(h.editor.getSceneElementsIncludingDeleted()).toEqual([element("peer", 2)]);
     expect(h.editor.getAppState()).toMatchObject({
-      viewBackgroundColor: "#ff0000", gridSize: 20,
+      viewBackgroundColor: "#ff0000", gridSize: 40,
     });
   });
   it("catches up missed persisted peer edits on each room join while preserving unsaved local work", async () => {
@@ -888,6 +921,218 @@ describe("remote collaboration staging", () => {
     ]);
     expect(h.refs.latestFilesRef.current).toEqual(files);
   });
+  describe("saved edits that keep their revision metadata", () => {
+    const at = (x: number, extra = {}) => element("shape", 1, { x, ...extra });
+    const openAtVersionOne = async (elements: any[], live = elements) => {
+      const h = makeHarness();
+      const sceneBaseRef = ref(createSceneBase(1, elements, {}, {}));
+      const currentDrawingVersionRef = ref<number | null>(1);
+      Object.assign(h.input, { sceneBaseRef, currentDrawingVersionRef });
+      await mount(h.Harness);
+      h.setLive(live);
+      return { ...h, sceneBaseRef, currentDrawingVersionRef };
+    };
+    const deliver = (baseVersion: number, upserts: any[], extra = {}) =>
+      sockets[0].handlers.get("scene-delta")({
+        drawingId: "drawing", baseVersion, version: baseVersion + 1, upserts, removedIds: [], ...extra,
+      });
+
+    it("applies the peer's delta when its live frame was lost, so the next save cannot undo it", async () => {
+      const h = await openAtVersionOne([at(0)]);
+      deliver(1, [at(100)]);
+      await flushFrames();
+      expect(h.refs.latestElementsRef.current).toEqual([at(100)]);
+      expect(h.currentDrawingVersionRef.current).toBe(2);
+      expect(
+        prepareScenePatch("drawing", h.sceneBaseRef.current!, [at(100), element("a", 1), element("b", 1)], {}, {})
+          ?.patch.upserts ?? [],
+      ).not.toContainEqual(expect.objectContaining({ id: "shape" }));
+    });
+    it("applies consecutive deltas received before one frame", async () => {
+      const h = await openAtVersionOne([at(0)]);
+      deliver(1, [at(100)]);
+      deliver(2, [at(200)]);
+      await flushFrames();
+      expect(h.refs.latestElementsRef.current).toEqual([at(200)]);
+    });
+    it("applies a delta while an earlier one still waits for its images", async () => {
+      vi.mocked(rehydrateFilesFromUrls).mockReturnValueOnce(new Promise(() => {}));
+      const h = await openAtVersionOne([at(0)]);
+      deliver(1, [at(100)], { files: { photo: { id: "photo", dataURL: "/api/files/drawing/photo" } } });
+      await flushFrames();
+      expect(h.currentDrawingVersionRef.current).toBe(1);
+      deliver(2, [at(200)]);
+      await flushFrames();
+      expect(h.refs.latestElementsRef.current).toEqual([at(200)]);
+    });
+    it("ends on the last saved copy when a change is undone before one frame", async () => {
+      const h = await openAtVersionOne([at(0)]);
+      deliver(1, [at(100)]);
+      deliver(2, [at(0)]);
+      await flushFrames();
+      expect(h.editor.getSceneElementsIncludingDeleted()).toEqual([at(0)]);
+      expect(h.currentDrawingVersionRef.current).toBe(3);
+    });
+    it.each([["before", "after"], ["after", "before"]])(
+      "keeps an unsaved local change made %s the peer's delta arrives (not %s)",
+      async (moment) => {
+        const h = await openAtVersionOne([at(0)]);
+        if (moment === "before") h.setLive([at(50)]);
+        deliver(1, [at(100)]);
+        if (moment === "after") h.setLive([at(50)]);
+        await flushFrames();
+        expect(h.editor.getSceneElementsIncludingDeleted()).toEqual([at(50)]);
+        // The next save still sends it.
+        expect(diffElements(h.sceneBaseRef.current!, [at(50)])!.upserts).toEqual([at(50)]);
+      },
+    );
+    it("replaces a peer's older live frame, painted or not, with what the peer saved", async () => {
+      const h = await openAtVersionOne([at(0)]);
+      const frame = (x: number) =>
+        sockets[0].handlers.get("element-update")({ elements: [at(x)] });
+      frame(60);
+      await flushFrames();
+      expect(h.editor.getSceneElementsIncludingDeleted()).toEqual([at(60)]);
+      deliver(1, [at(100)]);
+      await flushFrames();
+      expect(h.editor.getSceneElementsIncludingDeleted()).toEqual([at(100)]);
+      frame(120);
+      deliver(2, [at(200)]);
+      await flushFrames();
+      expect(h.editor.getSceneElementsIncludingDeleted()).toEqual([at(200)]);
+      deliver(3, [at(210)]);
+      frame(220);
+      await flushFrames();
+      expect(h.editor.getSceneElementsIncludingDeleted()).toEqual([at(220)]);
+    });
+    it("ignores a slow catch-up read that finishes after a newer version was applied", async () => {
+      const h = await openAtVersionOne([at(0)]);
+      const read = deferred<any>();
+      vi.mocked(api.getDrawing).mockReturnValueOnce(read.promise);
+      await act(async () => sockets[0].ack({ user: me, version: 2 }));
+      sockets[0].handlers.get("element-update")({
+        persisted: true, version: 3, elements: [at(200)], files: {}, appState: {},
+      });
+      await flushFrames();
+      await act(async () => read.resolve({
+        version: 2, elements: [at(100)], appState: {},
+        files: { photo: { id: "photo", dataURL: "data:image/png;base64,old" } },
+      }));
+      await flushFrames();
+      expect(h.editor.getSceneElementsIncludingDeleted()).toEqual([at(200)]);
+      expect(h.refs.latestFilesRef.current).toEqual({});
+      expect(h.currentDrawingVersionRef.current).toBe(3);
+    });
+    it("keeps an undone change when a peer saves the live frame that showed it", async () => {
+      const h = await openAtVersionOne([at(0)]);
+      h.input.localEdits.recordSent([at(50)]);
+      h.input.localEdits.recordSent([at(0)]);
+      deliver(1, [at(50)]);
+      await flushFrames();
+      expect(h.editor.getSceneElementsIncludingDeleted()).toEqual([at(0)]);
+    });
+    it("accepts a peer's change back to a value this tab saved earlier", async () => {
+      const h = await openAtVersionOne([at(0)]);
+      h.input.localEdits.startSave(1, [at(50)])();
+      h.setLive([at(50)]);
+      h.sceneBaseRef.current = createSceneBase(2, [at(50)], {}, {});
+      h.currentDrawingVersionRef.current = 2;
+      for (const [base, x] of [[2, 70], [3, 50]]) {
+        deliver(base, [at(x)]);
+        await flushFrames();
+        expect(h.editor.getSceneElementsIncludingDeleted()).toEqual([at(x)]);
+      }
+    });
+    it("drops a delta overtaken by a conflict reload before it is painted", async () => {
+      const h = await openAtVersionOne([at(0)]);
+      deliver(1, [at(100)]);
+      h.setLive([at(200)]);
+      h.sceneBaseRef.current = createSceneBase(3, [at(200)], {}, {});
+      h.currentDrawingVersionRef.current = 3;
+      await flushFrames();
+      expect(h.editor.getSceneElementsIncludingDeleted()).toEqual([at(200)]);
+      expect(h.sceneBaseRef.current!.version).toBe(3);
+    });
+    it("drops saves overtaken by a conflict reload when another one arrives before the next frame", async () => {
+      const settings = (viewBackgroundColor: string) => ({ viewBackgroundColor, gridSize: 20, gridModeEnabled: false });
+      const other = element("other", 1);
+      const h = await openAtVersionOne([at(0)]);
+      h.sceneBaseRef.current = createSceneBase(1, [at(0)], settings("#ffffff"), {});
+      h.setAppState(settings("#ffffff"));
+      deliver(1, [at(100)], { appState: settings("#0000ff") });
+      h.setLive([at(200)]);
+      h.setAppState(settings("#ff0000"));
+      h.sceneBaseRef.current = createSceneBase(3, [at(200)], settings("#ff0000"), {});
+      h.currentDrawingVersionRef.current = 3;
+      deliver(3, [other]);
+      await flushFrames();
+      const elements = h.editor.getSceneElementsIncludingDeleted();
+      expect(elements).toEqual([at(200), other]);
+      expect(h.editor.getAppState().viewBackgroundColor).toBe("#ff0000");
+      expect(
+        matchesScene(h.sceneBaseRef.current, { version: 4, elements, appState: settings("#ff0000"), files: {} }),
+      ).toBe(true);
+    });
+    it("keeps the base when a conflict reload applies part of the saves waiting for a frame", async () => {
+      const h = await openAtVersionOne([at(0)]);
+      deliver(1, [at(100)]);
+      deliver(2, [at(200)]);
+      h.setLive([at(100)]);
+      h.sceneBaseRef.current = createSceneBase(2, [at(100)], {}, {});
+      h.currentDrawingVersionRef.current = 2;
+      await flushFrames();
+      expect(h.editor.getSceneElementsIncludingDeleted()).toEqual([at(200)]);
+      expect(h.sceneBaseRef.current?.version).toBe(3);
+    });
+    it("does not read its own unanswered save over a change undone since", async () => {
+      const h = await openAtVersionOne([at(0)]);
+      h.input.localEdits.startSave(1, [at(50)]);
+      vi.mocked(api.getDrawing).mockResolvedValueOnce(
+        { version: 2, elements: [at(50)], files: {}, appState: {} } as never,
+      );
+      await act(async () => sockets[0].ack({ user: me, version: 2 }));
+      await flushFrames();
+      expect(h.editor.getSceneElementsIncludingDeleted()).toEqual([at(0)]);
+      expect(diffElements(h.sceneBaseRef.current!, [at(0)])!.upserts).toEqual([at(0)]);
+    });
+    it("keeps a loaded image on the canvas when the saved copy only differs in its status", async () => {
+      const image = { type: "image", fileId: "photo" };
+      const loaded = at(0, { ...image, status: "saved" });
+      const h = await openAtVersionOne([at(0, { ...image, status: "pending" })], [loaded]);
+      deliver(1, [at(0, { ...image, status: "pending" })]);
+      await flushFrames();
+      expect(h.editor.getSceneElementsIncludingDeleted()).toEqual([loaded]);
+      expect(h.currentDrawingVersionRef.current).toBe(2);
+    });
+    it.each(["pending", "saved"])(
+      "applies a peer's image edit sent as %s although this tab has already loaded the image",
+      async (status) => {
+        const image = { type: "image", fileId: "photo" };
+        const h = await openAtVersionOne(
+          [at(0, { ...image, status: "pending" })],
+          [at(0, { ...image, status: "saved" })],
+        );
+        deliver(1, [at(100, { ...image, status })]);
+        await flushFrames();
+        expect(h.refs.latestElementsRef.current).toMatchObject([{ x: 100 }]);
+      },
+    );
+    it("applies them from a catch-up read, which is retried after a network failure", async () => {
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+      const h = await openAtVersionOne([at(0)]);
+      Object.assign(window, { setTimeout, clearTimeout });
+      vi.mocked(api.getDrawing)
+        .mockRejectedValueOnce(new Error("offline"))
+        .mockResolvedValue({ version: 2, elements: [at(100)], files: {}, appState: {} } as never);
+      await act(async () => sockets[0].ack({ user: me, version: 2 }));
+      expect(h.currentDrawingVersionRef.current).toBe(1);
+      await act(() => vi.advanceTimersByTimeAsync(1000));
+      await flushFrames();
+      expect(h.refs.latestElementsRef.current).toEqual([at(100)]);
+      expect(h.currentDrawingVersionRef.current).toBe(2);
+      warn.mockRestore();
+    });
+  });
   it("ignores room catchup reads that finish after switching drawings", async () => {
     const h = makeHarness();
     await mount(h.Harness);
@@ -905,7 +1150,11 @@ describe("remote collaboration staging", () => {
     expect(h.refs.latestElementsRef.current).toEqual([]);
   });
 });
-describe("Sites presence", () => {
+describe("follow mode", () => {
+  const emitted = (socket: any, event: string) =>
+    socket.emit.mock.calls
+      .filter(([name]: [string]) => name === event)
+      .map(([, payload]: [string, any]) => payload);
   it("keys collaborators by person and keeps them as away until their last tab leaves", async () => {
     const h = makeHarness();
     await mount(h.Harness);
@@ -949,7 +1198,7 @@ describe("Sites presence", () => {
     });
     expect(collaborators().size).toBe(0);
   });
-  it("lists connected peers before their cursor is seen", async () => {
+  it("lists connected peers as followable before their cursor is seen", async () => {
     const h = makeHarness();
     await mount(h.Harness);
     await act(async () => {
@@ -970,11 +1219,236 @@ describe("Sites presence", () => {
       userState: "away",
     });
   });
-  it("does not attempt viewport follow on Sites transport", async () => {
+  // Excalidraw calls its follow target socketId; ours is the user id.
+  const follow = (h: any, userId: string) =>
+    h.setAppState({ userToFollow: { socketId: userId, username: userId } });
+  it("applies viewports only from the followed person in this drawing", async () => {
     const h = makeHarness();
     await mount(h.Harness);
-    expect(sockets[0].handlers.has("visible-bounds")).toBe(false);
-    expect(h.editor.onScrollChange).not.toHaveBeenCalled();
-    expect(h.editor.onUserFollow).not.toHaveBeenCalled();
+    follow(h, "user-b");
+    const bounds = [10, 20, 110, 70];
+    const handler = sockets[0].handlers.get("visible-bounds");
+    // Someone else, and the followed person in another drawing, are ignored.
+    handler({ drawingId: "drawing", userId: "user-c", bounds });
+    handler({ drawingId: "other", userId: "user-b", bounds });
+    expect(h.editor.updateScene).not.toHaveBeenCalled();
+    // The followed person's viewport is fitted to ours.
+    handler({ drawingId: "drawing", userId: "user-b", bounds });
+    expect(h.editor.updateScene).toHaveBeenCalledWith({
+      appState: { scrollX: -10, scrollY: -20, zoom: { value: 2 } },
+      captureUpdate: "NEVER",
+    });
+  });
+  it("ignores malformed or out-of-range viewports from the followed person", async () => {
+    const h = makeHarness();
+    await mount(h.Harness);
+    follow(h, "user-b");
+    const handler = sockets[0].handlers.get("visible-bounds");
+    for (const bounds of [
+      [10, 20, 110],
+      ["10", "20", "110", "70"],
+      [10, NaN, 110, 70],
+      [10, 20, Infinity, 70],
+      [110, 20, 10, 70],
+      [0, 0, 1e300, 1e300],
+      [1e308, 0, 1.7e308, 70],
+      null,
+    ]) {
+      handler({ drawingId: "drawing", userId: "user-b", bounds });
+    }
+    expect(h.editor.updateScene).not.toHaveBeenCalled();
+    // A later valid viewport still applies.
+    handler({
+      drawingId: "drawing",
+      userId: "user-b",
+      bounds: [10, 20, 110, 70],
+    });
+    expect(h.editor.updateScene).toHaveBeenCalledTimes(1);
+  });
+  it("broadcasts its viewport on scroll and when a peer joins, keeping the last scroll of a burst", async () => {
+    const h = makeHarness();
+    await mount(h.Harness);
+    const socket = sockets[0];
+    const [[onScrollChange]] = h.editor.onScrollChange.mock.calls as any;
+    // The first scroll is sent at once, saying we follow nobody.
+    onScrollChange();
+    expect(emitted(socket, "visible-bounds")).toEqual([
+      { drawingId: "drawing", bounds: [0, 0, 100, 50], following: null },
+    ]);
+    // A burst of scrolls sends one trailing update after the throttle.
+    onScrollChange();
+    onScrollChange();
+    expect(emitted(socket, "visible-bounds")).toHaveLength(1);
+    vi.advanceTimersByTime(50);
+    expect(emitted(socket, "visible-bounds")).toHaveLength(2);
+    const peer = { id: "user-b", socketId: "socket-b", name: "B" };
+    vi.advanceTimersByTime(50);
+    // A newcomer gets our viewport without waiting for us to scroll.
+    await act(async () => {
+      socket.handlers.get("presence-update")([{ ...peer, isActive: true }]);
+    });
+    expect(emitted(socket, "visible-bounds")).toHaveLength(3);
+    vi.advanceTimersByTime(50);
+    // A presence change that adds nobody sends nothing.
+    await act(async () => {
+      socket.handlers.get("presence-update")([{ ...peer, isActive: false }]);
+    });
+    vi.advanceTimersByTime(50);
+    expect(emitted(socket, "visible-bounds")).toHaveLength(3);
+  });
+  it("stays quiet while following and reports its viewport after unfollowing", async () => {
+    const h = makeHarness();
+    await mount(h.Harness);
+    const socket = sockets[0];
+    const userToFollow = { socketId: "user-b", username: "B" };
+    h.setAppState({ userToFollow });
+    // While following, our scrolls only mirror the leader; nothing is sent.
+    const [[onScrollChange]] = h.editor.onScrollChange.mock.calls as any;
+    onScrollChange();
+    vi.advanceTimersByTime(50);
+    expect(emitted(socket, "visible-bounds")).toEqual([]);
+    // Unfollowing tells peers where we are now, and that we follow nobody.
+    h.setAppState({ userToFollow: null });
+    const [[onUserFollow]] = h.editor.onUserFollow.mock.calls as any;
+    onUserFollow({ userToFollow, action: "UNFOLLOW" });
+    expect(emitted(socket, "visible-bounds")).toHaveLength(1);
+  });
+  it("jumps to a person's last known viewport when following them", async () => {
+    const h = makeHarness();
+    await mount(h.Harness);
+    // A viewport arriving while we follow nobody is only remembered.
+    sockets[0].handlers.get("visible-bounds")({
+      drawingId: "drawing",
+      userId: "user-b",
+      bounds: [10, 20, 110, 70],
+    });
+    expect(h.editor.updateScene).not.toHaveBeenCalled();
+    // Following them applies it straight away.
+    follow(h, "user-b");
+    const [[onUserFollow]] = h.editor.onUserFollow.mock.calls as any;
+    onUserFollow({
+      userToFollow: { socketId: "user-b", username: "B" },
+      action: "FOLLOW",
+    });
+    expect(h.editor.updateScene).toHaveBeenCalledWith({
+      appState: { scrollX: -10, scrollY: -20, zoom: { value: 2 } },
+      captureUpdate: "NEVER",
+    });
+  });
+  it("keeps following a person while any of their tabs remain", async () => {
+    const h = makeHarness();
+    await mount(h.Harness);
+    const tab = (socketId: string) => ({
+      id: "user-b",
+      socketId,
+      name: "B",
+      color: "#00ff00",
+      isActive: true,
+    });
+    await act(async () => {
+      sockets[0].handlers.get("presence-update")([
+        tab("socket-b1"),
+        tab("socket-b2"),
+      ]);
+    });
+    follow(h, "user-b");
+    // One of their two tabs closes; the person, and so the follow, remain.
+    await act(async () => {
+      sockets[0].handlers.get("presence-update")([tab("socket-b2")]);
+    });
+    expect([...h.editor.getAppState().collaborators.keys()]).toEqual([
+      "user-b",
+    ]);
+  });
+  it("follows a chain to its leader and re-resolves when the chain changes", async () => {
+    const h = makeHarness();
+    await mount(h.Harness);
+    const handler = sockets[0].handlers.get("visible-bounds");
+    const view = (userId: string, following: string | null) =>
+      handler({
+        drawingId: "drawing",
+        userId,
+        bounds: [10, 20, 110, 70],
+        following,
+      });
+    // We follow B, who follows A, so B's own viewport is not what we show.
+    follow(h, "user-b");
+    view("user-b", "user-a");
+    expect(h.editor.updateScene).not.toHaveBeenCalled();
+    // A leads the chain, so A's viewport is applied.
+    view("user-a", null);
+    expect(h.editor.updateScene).toHaveBeenCalledTimes(1);
+    // Someone outside the chain changes nothing.
+    view("user-x", null);
+    expect(h.editor.updateScene).toHaveBeenCalledTimes(1);
+    // B stops following, so B now leads and B's viewport is applied.
+    view("user-b", null);
+    expect(h.editor.updateScene).toHaveBeenCalledTimes(2);
+    // A and B following each other leaves no leader, so nothing applies.
+    view("user-a", "user-b");
+    view("user-b", "user-a");
+    expect(h.editor.updateScene).toHaveBeenCalledTimes(2);
+    // Applying a viewport scrolls us, but a follower never re-broadcasts, so
+    // a loop of followers cannot echo messages between each other.
+    const [[onScrollChange]] = h.editor.onScrollChange.mock.calls as any;
+    onScrollChange();
+    vi.advanceTimersByTime(50);
+    expect(emitted(sockets[0], "visible-bounds")).toEqual([]);
+  });
+});
+describe("board default style from saved scenes", () => {
+  const style = { strokeColor: "#1971c2", roughness: 0 };
+  const mountWithStyleListener = async () => {
+    const h = makeHarness();
+    const onBoardDefaultStyle = vi.fn();
+    Object.assign(h.input, {
+      currentDrawingVersionRef: ref<number | null>(1),
+      onBoardDefaultStyle,
+    });
+    await mount(h.Harness);
+    return { h, onBoardDefaultStyle };
+  };
+
+  it("reports a peer's new board default without changing this editor's pen", async () => {
+    const { h, onBoardDefaultStyle } = await mountWithStyleListener();
+    sockets[0].handlers.get("element-update")({
+      elements: [],
+      persisted: true,
+      version: 2,
+      appState: {
+        viewBackgroundColor: "#f8f9fa",
+        defaultElementStyle: style,
+      },
+    });
+    await flushFrames();
+    expect(onBoardDefaultStyle).toHaveBeenLastCalledWith(style);
+    const appliedAppState = h.editor.updateScene.mock.calls
+      .map(([scene]: any[]) => scene.appState)
+      .filter(Boolean);
+    expect(appliedAppState).toEqual([{ viewBackgroundColor: "#f8f9fa" }]);
+  });
+
+  it("treats a saved scene without the key as a cleared board default", async () => {
+    const { onBoardDefaultStyle } = await mountWithStyleListener();
+    sockets[0].handlers.get("element-update")({
+      elements: [],
+      persisted: true,
+      version: 2,
+      appState: { viewBackgroundColor: "#ffffff" },
+    });
+    await flushFrames();
+    expect(onBoardDefaultStyle).toHaveBeenLastCalledWith(null);
+  });
+
+  it("ignores the board default in an older saved scene", async () => {
+    const { onBoardDefaultStyle } = await mountWithStyleListener();
+    sockets[0].handlers.get("element-update")({
+      elements: [],
+      persisted: true,
+      version: 1,
+      appState: { defaultElementStyle: style },
+    });
+    await flushFrames();
+    expect(onBoardDefaultStyle).not.toHaveBeenCalled();
   });
 });

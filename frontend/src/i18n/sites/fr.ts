@@ -1,0 +1,90 @@
+import type { SitesMessages } from "./en";
+
+export const fr: SitesMessages = {
+  "sites.share.title": "Site personnel",
+  "sites.share.drawingNotice":
+    "Cette application est privée et liée à votre compte ChatGPT. Ouvrez le même dessin dans une autre session connectée pour synchroniser les modifications. Les liens de partage externes ne sont pas disponibles dans cette édition privée.",
+  "sites.share.collectionNotice":
+    "Les collections appartiennent à votre compte ChatGPT. Le partage externe n'est pas disponible dans cette édition privée.",
+  "sites.auth.title": "Authentification",
+  "sites.auth.managed": "Gérée par ChatGPT Sites",
+  "sites.legacyImport.description":
+    "Importez des fichiers .excalidraw, JSON anciens ou ZIP. Exportez d'abord les bases SQLite depuis l'ExcaliDash d'origine.",
+  "sites.history.retention":
+    "Les versions sont conservées jusqu'à la suppression définitive du dessin",
+  "sites.grid.step": "Pas de la grille",
+  "sites.avatar.label": "Photo de profil de {name}",
+  "sites.editor.title": "Éditeur Excalidraw",
+  "sites.editor.checking": "Vérification d'excalidraw.com…",
+  "sites.editor.failed": "Impossible de vérifier excalidraw.com",
+  "sites.editor.unavailable":
+    "Impossible de vérifier excalidraw.com · version épinglée",
+  "sites.editor.match": "Même build qu'excalidraw.com · version",
+  "sites.editor.newer": "excalidraw.com utilise un build plus récent",
+  "sites.editor.different": "excalidraw.com utilise un build différent",
+  "sites.editor.update": "mise à jour disponible",
+  "sites.editor.commitLink":
+    "Commit {commit} sur GitHub (s'ouvre dans un nouvel onglet)",
+  "errors.INVALID_NAME": "Nom non valide",
+  "errors.REQUEST_TOO_LARGE": "Requête trop volumineuse",
+  "errors.INVALID_JSON": "JSON non valide",
+  "errors.INTERNAL_ERROR": "Erreur interne du serveur",
+  "errors.AUTH_REQUIRED": "Connectez-vous avec ChatGPT",
+  "errors.CSRF_ORIGIN_REJECTED": "Origine de la requête refusée (CSRF)",
+  "errors.DRAWING_NOT_FOUND": "Dessin introuvable",
+  "errors.INVALID_COLLECTION": "Collection non valide",
+  "errors.COLLECTION_NOT_FOUND": "Collection introuvable",
+  "errors.SCENE_UNAVAILABLE": "Fichier de la scène indisponible",
+  "errors.INVALID_FILES": "Fichiers non valides",
+  "errors.INVALID_FILE_ID": "Identifiant de fichier non valide",
+  "errors.INVALID_FILE": "Fichier non valide",
+  "errors.INVALID_IMAGE": "Image non valide",
+  "errors.IMAGE_TOO_LARGE": "Image trop volumineuse",
+  "errors.UNTRUSTED_IMAGE_REFERENCE": "Référence d'image non fiable",
+  "errors.IMAGE_MISSING": "Image manquante",
+  "errors.INVALID_ELEMENTS": "Éléments non valides",
+  "errors.INVALID_APP_STATE": "État de l'application non valide",
+  "errors.VERSION_CONFLICT":
+    "Ce dessin a changé. Rechargez-le, puis réessayez.",
+  "errors.INVALID_SCENE_CHANGES": "Modifications de la scène non valides",
+  "errors.DELTA_MISMATCH":
+    "Ces modifications ne correspondent pas au dessin enregistré. Rechargez-le, puis réessayez.",
+  "errors.AUTH_MANAGED_BY_SITES":
+    "L'authentification est gérée par ChatGPT Sites",
+  "errors.METHOD_NOT_ALLOWED": "Méthode non autorisée",
+  "errors.INVALID_LIBRARY": "Bibliothèque non valide",
+  "errors.SITE_PRIVATE":
+    "Ce Site personnel est privé ; modifiez son audience dans les paramètres d'accès de Sites",
+  "errors.FILE_NOT_FOUND": "Fichier introuvable",
+  "errors.BACKUP_IMAGE_MISSING": "Une image de la sauvegarde est manquante",
+  "errors.ARCHIVE_REQUIRED": "Archive requise",
+  "errors.ARCHIVE_UPLOAD_TOO_LARGE": "Archive trop volumineuse (20 Mo maximum)",
+  "errors.INVALID_ARCHIVE": "Archive non valide",
+  "errors.ARCHIVE_TOO_MANY_ENTRIES": "L'archive contient trop d'entrées",
+  "errors.UNSAFE_ARCHIVE_PATH": "Chemin non sûr dans l'archive",
+  "errors.ARCHIVE_EXPANDED_TOO_LARGE":
+    "L'archive dépasse 40 Mo une fois décompressée",
+  "errors.MANIFEST_MISSING": "Manifeste manquant",
+  "errors.INVALID_MANIFEST": "Manifeste non valide",
+  "errors.ARCHIVE_CONTENT_TOO_LARGE": "Contenu de l'archive trop volumineux",
+  "errors.DUPLICATE_MANIFEST_IDS": "Identifiants en double dans le manifeste",
+  "errors.UNSAFE_DRAWING_PATH": "Chemin de dessin non sûr",
+  "errors.DRAWING_MISSING_FROM_ARCHIVE": "Dessin manquant dans l'archive",
+  "errors.DRAWING_TOO_LARGE": "Dessin trop volumineux",
+  "errors.INVALID_DRAWING_JSON": "JSON du dessin non valide",
+  "errors.INVALID_DRAWING": "Dessin non valide",
+  "errors.INVALID_SESSION": "Session non valide",
+  "errors.INVALID_EVENT": "Événement non valide",
+  "errors.EVENT_TOO_LARGE": "Événement trop volumineux",
+  "errors.INVALID_IMAGE_TYPE": "Type d'image non valide",
+  "errors.SNAPSHOT_NOT_FOUND": "Version introuvable",
+  "errors.IMAGE_UNAVAILABLE": "Image indisponible",
+  "errors.FEATURE_UNAVAILABLE":
+    "Cette fonction n'est pas disponible sur ce Site personnel privé",
+  "errors.ENDPOINT_NOT_FOUND": "Route d'API introuvable",
+  "errors.INVALID_GZIP": "Corps gzip non valide",
+  "errors.UNSUPPORTED_CONTENT_ENCODING":
+    "Encodage du contenu non pris en charge",
+  "errors.INVALID_PREFERENCES": "Préférences non valides",
+  "errors.DRAWING_NOT_TRASHED": "Le dessin n'est plus dans la corbeille",
+};

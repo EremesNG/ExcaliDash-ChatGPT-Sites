@@ -35,3 +35,33 @@ Account preferences MUST persist `appendDroppedDrawings` and report its default 
 - **GIVEN** a user without stored preferences
 - **WHEN** they set `appendDroppedDrawings` to true and reload preferences
 - **THEN** the value is true and other users are unaffected
+
+### Requirement: Scene delta saves
+
+`PATCH /drawings/:id/scene` MUST apply a delta only to the owner's drawing at the stated `baseVersion`, commit it as a new immutable scene version with a history entry and one event, answer a stale base with 409 and `currentVersion`, and answer a delta that does not fit the saved scene with `DELTA_MISMATCH` without changing it.
+
+#### Scenario: Scene delta saves
+
+- **GIVEN** a drawing at version 3 open in two tabs
+- **WHEN** one tab saves a delta based on version 3 and the other then sends another delta based on version 3
+- **THEN** the first creates version 4 and the second receives 409 with `currentVersion` 4 and changes nothing
+
+### Requirement: Metadata writes keep the scene version
+
+Renaming, moving or saving the thumbnail of a drawing MUST NOT create a scene version or a history entry.
+
+#### Scenario: Metadata writes keep the scene version
+
+- **GIVEN** a drawing open in the editor at version 5
+- **WHEN** it is renamed from the dashboard
+- **THEN** its version stays 5 and the editor's next delta is accepted
+
+### Requirement: History restore supersedes open copies
+
+Restoring a snapshot MUST give every restored element a version newer than any saved one and keep the elements it removes as deletion tombstones.
+
+#### Scenario: History restore supersedes open copies
+
+- **GIVEN** a drawing open in a tab with elements added after a snapshot
+- **WHEN** that snapshot is restored and the tab later saves an edit
+- **THEN** the later elements stay deleted and the edit is saved

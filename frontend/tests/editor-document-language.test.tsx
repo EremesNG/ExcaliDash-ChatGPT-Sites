@@ -23,7 +23,8 @@ afterEach(() => {
 describe("editor document language ownership", () => {
   it.each([
     ["es-ES", "es"],
-    ["fr-FR", "en"],
+    ["fr-FR", "fr"],
+    ["it-IT", "en"],
   ])("restores the resolved app locale after leaving the %s editor", (language, locale) => {
     act(() => {
       renderer = create(<LocaleTestProvider language={language}><EditorLanguage /></LocaleTestProvider>);

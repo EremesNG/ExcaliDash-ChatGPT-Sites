@@ -1,5 +1,3 @@
-import { translate } from "../i18n";
-import { getApiErrorMessage } from "../utils/getApiErrorMessage";
 import React, {
   createContext,
   useContext,
@@ -14,6 +12,7 @@ import { useNavigate } from "react-router-dom";
 import {
   authStatus,
   authMe,
+  refreshAccessToken,
   authLogout,
   authLogin,
   authRegister,
@@ -21,11 +20,18 @@ import {
   startOidcSignOut,
 } from "../api";
 import { toast } from "sonner";
+import { translateCurrent, type TranslationKey } from "../i18n";
 import {
   clearOidcAutoLoginSuppression,
   suppressOidcAutoLogin,
 } from "../utils/oidcLogout";
+import { IMPERSONATION_KEY, USER_KEY } from "../utils/impersonation";
 import { setDrawingCacheAccount } from "../utils/drawingCacheAccount";
+import {
+  clearSceneCache,
+  retainSceneCacheFor,
+  sceneCacheUserId,
+} from "../utils/sceneCache";
 
 export interface User {
   id: string;
@@ -34,6 +40,7 @@ export interface User {
   name: string;
   role?: "ADMIN" | "USER" | string;
   mustResetPassword?: boolean;
+  impersonatorId?: string;
 }
 
 interface AuthContextType {
@@ -42,7 +49,7 @@ interface AuthContextType {
   loading: boolean;
   authEnabled: boolean | null;
   registrationEnabled: boolean;
-  authStatusError: string | null;
+  authStatusError: TranslationKey | null;
   authMode: "local" | "hybrid" | "oidc_enforced";
   oidcEnabled: boolean;
   oidcEnforced: boolean;
@@ -65,12 +72,11 @@ interface AuthContextType {
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
 
-const USER_KEY = "excalidash-user";
 const SESSION_CHANGE_KEY = "excalidash-session-change";
 const AUTH_ENABLED_CACHE_KEY = "excalidash-auth-enabled";
 
 const identityOf = (user: User | null) =>
-  user?.id ?? null;
+  JSON.stringify([user?.id ?? null, user?.impersonatorId ?? null]);
 
 const storedIdentity = (value: string | null) => {
   try {
@@ -90,7 +96,9 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({
   const [loading, setLoading] = useState(true);
   const [authEnabled, setAuthEnabled] = useState<boolean | null>(null);
   const [registrationEnabled, setRegistrationEnabled] = useState(false);
-  const [authStatusError, setAuthStatusError] = useState<string | null>(null);
+  const [authStatusError, setAuthStatusError] = useState<TranslationKey | null>(
+    null,
+  );
   const [authMode, setAuthMode] = useState<
     "local" | "hybrid" | "oidc_enforced"
   >("local");
@@ -111,9 +119,12 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({
 
   const applyUser = useCallback(
     (next: User | null, newSession = false) => {
-      if (newSession || identityOf(currentUser.current) !== identityOf(next)) {
-        resetSessionCaches(next?.id ?? null);
-      }
+      const changed =
+        newSession || identityOf(currentUser.current) !== identityOf(next);
+      // In-memory caches are keyed by account, so the first identity counts too.
+      if (changed) resetSessionCaches(next?.id ?? null);
+      const cacheUserId = sceneCacheUserId(next, null);
+      if (changed && cacheUserId) void retainSceneCacheFor(cacheUserId);
       currentUser.current = next;
       setUser(next);
     },
@@ -124,6 +135,7 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({
     (next: User | null) => {
       authRequestVersion.current++;
       applyUser(next, true);
+      if (!next) void clearSceneCache();
       setLoading(false);
       if (next) {
         localStorage.setItem(USER_KEY, JSON.stringify(next));
@@ -143,10 +155,22 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({
     const request = ++authRequestVersion.current;
     const isCurrent = () => request === authRequestVersion.current;
     setLoading(true);
+    let statusUser: User | null | undefined;
+    const applyLoadedUser = ({ impersonatorId: _claimed, ...loaded }: User) => {
+      const impersonatorId =
+        statusUser?.id === loaded.id ? statusUser.impersonatorId : undefined;
+      applyUser({ ...loaded, impersonatorId });
+      localStorage.setItem(USER_KEY, JSON.stringify(loaded));
+    };
     try {
       try {
-        const statusResponse = await authStatus();
+        const statusResponse = (await authStatus()) as Awaited<
+          ReturnType<typeof authStatus>
+        > & {
+          user?: User | null;
+        };
         if (!isCurrent()) return;
+        statusUser = statusResponse?.user;
         setAuthStatusError(null);
         const enabled =
           typeof statusResponse?.authEnabled === "boolean"
@@ -186,6 +210,11 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({
           applyUser(null);
           return;
         }
+        if (statusUser?.id && statusUser.email && statusUser.name) {
+          clearOidcAutoLoginSuppression();
+          applyLoadedUser(statusUser);
+          return;
+        }
       } catch {
         if (!isCurrent()) return;
         const cachedAuthEnabled = localStorage.getItem(AUTH_ENABLED_CACHE_KEY);
@@ -204,9 +233,7 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({
           applyUser(null);
           return;
         }
-        setAuthStatusError(
-          translate("common.auth.backendUnreachable"),
-        );
+        setAuthStatusError("auth.errors.backendUnreachable");
         setAuthEnabled(null);
         setRegistrationEnabled(false);
         setAuthMode("local");
@@ -225,19 +252,33 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({
         const response = await authMe();
         if (!isCurrent()) return;
         clearOidcAutoLoginSuppression();
-        applyUser(response.user);
-        localStorage.setItem(USER_KEY, JSON.stringify(response.user));
+        applyLoadedUser(response.user);
       } catch {
         if (!isCurrent()) return;
-        localStorage.removeItem(USER_KEY);
-        applyUser(null);
+        try {
+          // The shared single-flight refresh: mounting Editor and AuthContext
+          // both discover an expired access token on a reloaded background
+          // tab. Independent refreshes would race the single-use token
+          // rotation and one side would tear down a session that is, in
+          // fact, still valid. Share-link pages run this too: a signed-in
+          // visitor with an expired access token must not dead-end on a
+          // page that never refreshes. Anonymous visitors simply fail the
+          // refresh and stay anonymous, as before.
+          await refreshAccessToken();
+          if (!isCurrent()) return;
+          const userResponse = await authMe();
+          if (!isCurrent()) return;
+          applyLoadedUser(userResponse.user);
+        } catch {
+          if (!isCurrent()) return;
+          localStorage.removeItem(USER_KEY);
+          applyUser(null);
+        }
       }
     } catch (error) {
       if (!isCurrent()) return;
       console.error("Failed to load user:", error);
-      setAuthStatusError(
-        translate("common.auth.initializeFailed"),
-      );
+      setAuthStatusError("auth.errors.initFailed");
       localStorage.removeItem(USER_KEY);
       applyUser(null);
     } finally {
@@ -254,24 +295,25 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({
       if (event.storageArea !== window.localStorage) return;
       if (
         event.key === SESSION_CHANGE_KEY ||
+        event.key === IMPERSONATION_KEY ||
         event.key === null ||
         (event.key === USER_KEY &&
           storedIdentity(event.oldValue) !== storedIdentity(event.newValue))
       ) {
+        // Drop the previous account's data before asking who is signed in now.
         applyUser(null, true);
         void loadUser();
       }
     };
-    if (typeof window === "undefined") return;
-    window.addEventListener?.("storage", onStorage);
-    return () => window.removeEventListener?.("storage", onStorage);
-  }, [loadUser, applyUser]);
+    window.addEventListener("storage", onStorage);
+    return () => window.removeEventListener("storage", onStorage);
+  }, [applyUser, loadUser]);
 
   const login = useCallback(
     async (email: string, password: string) => {
       try {
         if (authEnabled === false) {
-          throw new Error("Authentication is disabled");
+          throw new Error(translateCurrent("auth.errors.disabled"));
         }
         const response = await authLogin(email, password);
 
@@ -288,10 +330,12 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({
             "message" in error.response.data &&
             typeof error.response.data.message === "string"
               ? error.response.data.message
-              : "Login failed";
+              : translateCurrent("auth.errors.loginFailed");
           throw new Error(message);
         }
-        throw error instanceof Error ? error : new Error("Login failed");
+        throw error instanceof Error
+          ? error
+          : new Error(translateCurrent("auth.errors.loginFailed"));
       }
     },
     [authEnabled, completeAuthChange],
@@ -306,7 +350,7 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({
     ) => {
       try {
         if (authEnabled === false) {
-          throw new Error("Authentication is disabled");
+          throw new Error(translateCurrent("auth.errors.disabled"));
         }
         const response = await authRegister(email, password, name, setupCode);
 
@@ -323,10 +367,12 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({
             "message" in error.response.data &&
             typeof error.response.data.message === "string"
               ? error.response.data.message
-              : "Registration failed";
+              : translateCurrent("auth.errors.registrationFailed");
           throw new Error(message);
         }
-        throw error instanceof Error ? error : new Error("Registration failed");
+        throw error instanceof Error
+          ? error
+          : new Error(translateCurrent("auth.errors.registrationFailed"));
       }
     },
     [authEnabled, completeAuthChange],
@@ -340,7 +386,7 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({
       // Do not claim that the user signed out when the server session could
       // still be refreshed. This also avoids an enforced-OIDC redirect loop.
       console.error("Logout failed", error);
-      toast.error(getApiErrorMessage(error, translate("common.auth.signOutFailed")));
+      toast.error(translateCurrent("auth.errors.signOutFailed"));
       return;
     }
     suppressOidcAutoLogin();

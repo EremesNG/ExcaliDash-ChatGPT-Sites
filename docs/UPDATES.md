@@ -52,8 +52,12 @@ El editor se actualiza por separado de ExcaliDash. El pin actual es
 3. Instalar la versión exacta con npm 10.9.2 (sustituir `<version>`):
 
    ```sh
-   npx -y npm@10.9.2 --prefix frontend install --save-exact @excalidraw/excalidraw@<version>
+   cd frontend
+   npx -y npm@10.9.2 install --save-exact @excalidraw/excalidraw@<version>
    ```
+
+   Ejecutarlo dentro de `frontend/`: con `--prefix` desde la raíz, npm añade el
+   paquete raíz como dependencia (`"excalidash-sites": "file:.."`).
 
    Revisar el diff de dependencias y lockfile; no mezclar una actualización de
    React u otro cambio de toolchain sin revisión aparte.
@@ -111,6 +115,26 @@ El editor se actualiza por separado de ExcaliDash. El pin actual es
    previa, siguiendo [DEPLOYMENT.md](DEPLOYMENT.md).
 8. Mantener los bumps del editor separados de las actualizaciones de ExcaliDash:
    un cambio revisado por cada bump, con pin exacto y procedencia actualizada.
+
+## 0.8.0 — 27 de diciembre de 2026
+
+Tag: `v0.8.0`. Commit: `24a6137f57e8cfa67abf8054e2bb8bd44eb176d9`.
+Base previa: `v0.7.0`, `b692be20aea76519c19e9874d95163887066f036`.
+
+La sincronización es un `git merge` de `upstream/main`, que coincide con el tag.
+`upstream-backend/` y `upstream-docs/` reproducen `backend/` y `docs/` de ese commit,
+sin los cuatro ejemplos `.env*.example` del backend. No se incorporan `e2e/`, los
+archivos de Docker ni los manifiestos raíz de upstream.
+
+En cada conflicto del frontend se partió de la versión de upstream y se reaplicó solo
+lo propio de Sites. Las [notas de 0.8.0](upstream-release-0.8.0.md) detallan qué se
+adapta y qué no. No hay migraciones D1 ni cambios en los datos existentes; el editor
+mantiene su pin independiente.
+
+Un código anterior ignora las claves nuevas (`defaultElementStyle` en la cuenta y en
+`appState`), así que volver a 0.7.0 no impide abrir los dibujos. Una pestaña abierta
+antes de publicar debe recargarse: su sondeo no entiende los eventos de guardado nuevos
+y tarda hasta 5 segundos en leer la escena guardada.
 
 ## Editor Excalidraw 0.18.0-6917251 — 27 de diciembre de 2026
 

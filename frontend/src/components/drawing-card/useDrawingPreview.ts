@@ -2,12 +2,16 @@ import {
   useCallback,
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
 } from "react";
 import type { Drawing, DrawingSummary } from "../../types";
 import {
+  createPreviewIdScope,
   normalizeSvgElement,
+  scopePreviewSvgIds,
+  isDefaultPreviewBackground,
   prepareStoredPreview,
   queuePreviewFetch,
 } from "../../utils/previewSvg";
@@ -118,9 +122,11 @@ export const useDrawingPreview = (
           const prepared = await prepareStoredPreview(stored, signal);
           if (signal.aborted) return;
           if (prepared !== null) {
-            if (generation !== drawingPreviewGeneration()) return;
-            writeCachedPreview(drawing.id, cacheKey, prepared, generation);
-            setPreviewSvg(prepared);
+            if (
+              writeCachedPreview(drawing.id, cacheKey, prepared, generation)
+            ) {
+              setPreviewSvg(prepared);
+            }
             return;
           }
         }
@@ -174,7 +180,15 @@ export const useDrawingPreview = (
               data.elements,
               availableFiles,
             ),
-            appState: data.appState,
+            appState: {
+              ...data.appState,
+              exportWithDarkMode: false,
+              exportBackground: !isDefaultPreviewBackground(
+                data.appState.viewBackgroundColor,
+              ),
+              viewBackgroundColor:
+                data.appState.viewBackgroundColor || "#ffffff",
+            },
             files: availableFiles,
             exportPadding: 10,
           },
@@ -221,8 +235,15 @@ export const useDrawingPreview = (
     };
   }, [drawing.id]);
 
+  // Each inline preview gets its own id namespace in the document.
+  const [idScope] = useState(() => createPreviewIdScope(drawing.id));
+  const scopedPreviewSvg = useMemo(
+    () => (previewSvg ? scopePreviewSvgIds(previewSvg, idScope) : previewSvg),
+    [idScope, previewSvg],
+  );
+
   return {
-    previewSvg,
+    previewSvg: scopedPreviewSvg,
     buildExportDrawing,
   };
 };

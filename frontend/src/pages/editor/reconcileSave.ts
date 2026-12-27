@@ -1,21 +1,30 @@
 import type { MutableRefObject } from "react";
 import * as api from "../../api";
-import { reconcileElements } from "../../utils/sync";
+import { sortByOrderKey } from "../../utils/orderKeys";
+import {
+  captureElementRevisions,
+  reconcileElements,
+  type CommittedScene,
+} from "../../utils/sync";
+import { mergeRemoteAppState } from "./appStateReconciliation";
+import type { LocalEdits } from "./localEdits";
+import { createSceneBase, type SceneBase } from "./sceneBase";
 import {
   filesNeedRehydration,
   rehydrateFilesFromUrls,
+  withoutStoredSvgs,
 } from "../../utils/rehydrateFiles";
-import { mergePersistedAppState } from "./appStateReconciliation";
 
 type ReconcileRefs = {
+  committedScene?: CommittedScene;
   currentDrawingVersion: MutableRefObject<number | null>;
-  lastAcceptedAppState: MutableRefObject<Record<string, unknown>>;
-  latestAppState: MutableRefObject<Record<string, unknown> | null>;
   excalidrawAPI: MutableRefObject<any>;
   isSyncing: MutableRefObject<boolean>;
   latestElements: MutableRefObject<readonly any[]>;
   latestFiles: MutableRefObject<any>;
   lastSyncedFiles: MutableRefObject<Record<string, any>>;
+  localEdits?: LocalEdits;
+  sceneBase?: MutableRefObject<SceneBase | null>;
 };
 
 /**
@@ -31,7 +40,6 @@ export const reloadAndReconcile = async (
   localElements: readonly any[],
   localFiles: Record<string, any>,
   isCurrent: () => boolean = () => true,
-  sampledAppState?: Record<string, unknown>,
 ): Promise<{
   elements: readonly any[];
   files: Record<string, any>;
@@ -49,12 +57,38 @@ export const reloadAndReconcile = async (
   const editor = refs.excalidrawAPI.current;
   const liveElements =
     editor?.getSceneElementsIncludingDeleted?.() ?? refs.latestElements.current;
+  // Newer saves reached the canvas during a slow read: it already holds more.
+  if (remote.version < (refs.currentDrawingVersion.current ?? 0)) {
+    return {
+      elements: liveElements,
+      files: {
+        ...localFiles,
+        ...refs.latestFiles.current,
+        ...editor?.getFiles?.(),
+      },
+      appState: editor?.getAppState?.() || {},
+    };
+  }
   const remoteElements = Array.isArray(remote.elements) ? remote.elements : [];
-  const mergedElements = reconcileElements(
+  const liveAppState = editor?.getAppState?.();
+  const reconciled = reconcileElements(
     reconcileElements(localElements, liveElements),
     remoteElements,
-    editor?.getAppState?.(),
-    true,
+    liveAppState,
+    (local, saved) =>
+      refs.localEdits?.isUnsaved(refs.sceneBase?.current, local, saved) ??
+      true,
+  );
+  refs.committedScene?.commit(
+    remote.version,
+    captureElementRevisions(remoteElements),
+  );
+  const keptElements =
+    refs.committedScene?.withoutRemoved(reconciled, liveAppState) ?? reconciled;
+  const mergedElements = sortByOrderKey(keptElements) ?? keptElements;
+  const savedCopies = new Set(remoteElements);
+  refs.localEdits?.paintedFromPeer(
+    mergedElements.filter((element) => savedCopies.has(element)),
   );
   const mergedFiles = {
     ...remoteFiles,
@@ -62,31 +96,37 @@ export const reloadAndReconcile = async (
     ...refs.latestFiles.current,
     ...editor?.getFiles?.(),
   };
-  const localAppState =
-    editor?.getAppState?.() ?? refs.latestAppState.current ?? sampledAppState ?? {};
-  // A local preview acknowledgement may have advanced the version during the read.
-  const acceptsRemote = remote.version >= (refs.currentDrawingVersion.current ?? 0);
-  const { nextBase, patch } = mergePersistedAppState(
-    refs.lastAcceptedAppState.current,
+  const remoteAppState =
+    remote.appState && typeof remote.appState === "object"
+      ? (remote.appState as Record<string, any>)
+      : {};
+  const localAppState = editor?.getAppState?.() || {};
+  const syncedAppState = mergeRemoteAppState(
+    refs.sceneBase?.current,
     localAppState,
-    acceptsRemote ? remote.appState : undefined,
+    remote.appState,
   );
-  if (acceptsRemote) {
-    refs.currentDrawingVersion.current = remote.version;
-    refs.lastAcceptedAppState.current = nextBase;
+  const mergedAppState = { ...localAppState, ...syncedAppState };
+  refs.currentDrawingVersion.current = remote.version;
+  if (refs.sceneBase) {
+    refs.sceneBase.current = createSceneBase(
+      remote.version,
+      remoteElements,
+      remoteAppState,
+      storedRemoteFiles,
+    );
   }
-  const mergedAppState = { ...localAppState, ...patch };
   if (editor) {
     refs.isSyncing.current = true;
     try {
       if (typeof editor.addFiles === "function") {
-        editor.addFiles(Object.values(mergedFiles));
+        editor.addFiles(Object.values(withoutStoredSvgs(mergedFiles)));
       }
       if (typeof editor.updateScene === "function") {
         editor.updateScene({
           elements: mergedElements,
-          ...(Object.keys(patch).length > 0
-            ? { appState: patch }
+          ...(Object.keys(syncedAppState).length > 0
+            ? { appState: syncedAppState }
             : {}),
           captureUpdate: "NEVER",
         });
@@ -95,7 +135,6 @@ export const reloadAndReconcile = async (
       refs.isSyncing.current = false;
     }
   }
-  refs.latestAppState.current = mergedAppState;
   refs.latestElements.current = mergedElements;
   refs.latestFiles.current = mergedFiles;
   refs.lastSyncedFiles.current = mergedFiles;

@@ -1,4 +1,3 @@
-import { translate } from "../i18n";
 import React, {
   createContext,
   useContext,
@@ -7,7 +6,9 @@ import React, {
   useMemo,
   type ReactNode,
 } from "react";
+import { isDrawingFile } from "../utils/isDrawingFile";
 import { uuidv4 } from "../utils/uuid";
+import { translateCurrent } from "../i18n";
 
 export type UploadStatus =
   "pending" | "uploading" | "processing" | "success" | "error";
@@ -37,7 +38,6 @@ const UploadFilesContext = createContext<
   UploadContextType["uploadFiles"] | undefined
 >(undefined);
 
-// eslint-disable-next-line react-refresh/only-export-components -- Hook shares its context with the provider.
 export const useUploadFiles = () => {
   const uploadFiles = useContext(UploadFilesContext);
   if (!uploadFiles)
@@ -87,9 +87,7 @@ export const UploadProvider: React.FC<{ children: ReactNode }> = ({
 
   const uploadFiles = useCallback(
     async (files: File[], targetCollectionId: string | null) => {
-      const supportedFiles = files.filter(
-        (f) => f.name.endsWith(".json") || f.name.endsWith(".excalidraw"),
-      );
+      const supportedFiles = files.filter(isDrawingFile);
       const unsupportedFiles = files.filter((f) => !supportedFiles.includes(f));
 
       const unsupportedTasks: UploadTask[] = unsupportedFiles.map((f) => ({
@@ -97,7 +95,7 @@ export const UploadProvider: React.FC<{ children: ReactNode }> = ({
         fileName: f.name,
         status: "error",
         progress: 0,
-        error: translate("importExport.upload.unsupported"),
+        error: translateCurrent("upload.errors.unsupportedFileType"),
       }));
 
       const supportedTasks: UploadTask[] = supportedFiles.map((f) => ({
@@ -143,7 +141,7 @@ export const UploadProvider: React.FC<{ children: ReactNode }> = ({
           if (t.status !== "error") {
             updateTask(t.id, {
               status: "error",
-              error: translate("importExport.upload.unexpected"),
+              error: translateCurrent("upload.errors.unexpected"),
             });
           }
         });

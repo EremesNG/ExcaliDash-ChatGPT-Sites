@@ -62,7 +62,11 @@ const errorContract=[
  ['UNSUPPORTED_CONTENT_ENCODING',415,'Unsupported content encoding'],
  ['INVALID_PREFERENCES',400,'Invalid preferences'],
  ['DRAWING_NOT_TRASHED',409,'Drawing is no longer in Trash'],
+ ['INVALID_SCENE_CHANGES',400,'Invalid scene changes'],
+ ['DELTA_MISMATCH',409,'DELTA_MISMATCH'],
 ];
+// Save conflicts also tell the client which version it has to catch up with.
+const conflictCodes=new Set(['VERSION_CONFLICT','DELTA_MISMATCH']);
 const require=createRequire(import.meta.url),wr=createRequire(require.resolve('wrangler/package.json'));
 const {Miniflare}=wr('miniflare');
 mkdirSync('.sites-runtime/tests',{recursive:true});
@@ -109,14 +113,16 @@ try{
   assert.ok(expected,'Error code must be in the frozen contract: '+code);
   const [,status,error]=expected;
   assert.equal(r.status,status);
-  assert.deepEqual(data,{error,code});
+  const {currentVersion,...body}=data;
+  assert.deepEqual(body,{error,code});
+  assert.equal(Number.isInteger(currentVersion),conflictCodes.has(code));
   assert.equal(r.headers.get('cache-control'),'no-store');
   assert.equal(r.headers.get('x-content-type-options'),'nosniff');
  };
- assert.equal(errorContract.length,53);
- assert.equal(new Set(errorContract.map(([code])=>code)).size,53);
+ assert.equal(errorContract.length,55);
+ assert.equal(new Set(errorContract.map(([code])=>code)).size,55);
  assert.deepEqual(API_ERROR_CODES,Object.fromEntries(errorContract.map(([code,,error])=>[error,code])));
- ok('error catalogue matches all 53 frozen codes and exact messages');
+ ok('error catalogue matches all 55 frozen codes and exact messages');
  const editorScenario=async(outboundService,check)=>{
   const instance=new Miniflare({...options,outboundService});
   try{
@@ -223,10 +229,10 @@ try{
  const renameVersion=renameFixture.version;
  const renamed=await request(renamePath,'PUT',{version:renameVersion,name:'First rename'});
  assert.equal(renamed.r.status,200);
- apiError(await request(renamePath,'PUT',{version:renameVersion,name:'Competing rename'}),'VERSION_CONFLICT');
- assert.equal(renamed.data.version,renameVersion+1);
+ assert.equal(renamed.data.version,renameVersion,'a rename must not invalidate the scene an open editor is based on');
  assert.deepEqual(renamed.data.elements,[{id:'original'}]);
- apiError(await request(renamePath,'PUT',{version:renameVersion,elements:[{id:'stale save'}]}),'VERSION_CONFLICT');
+ assert.equal((await request(renamePath+'/history')).data.totalCount,0);
+ apiError(await request(renamePath,'PUT',{version:renameVersion+1,name:'Wrong base'}),'VERSION_CONFLICT');
  const afterRename=(await request(renamePath)).data;
  assert.equal(afterRename.name,'First rename');
  assert.equal(afterRename.version,renamed.data.version);
@@ -234,10 +240,14 @@ try{
  const renamedMinimal=await request(renamePath,'PUT',{version:afterRename.version,name:'Minimal rename'},'alice',{Prefer:'return=minimal'});
  assert.equal(renamedMinimal.r.status,200);
  assert.equal(renamedMinimal.data.name,'Minimal rename');
- assert.equal(renamedMinimal.data.version,afterRename.version+1);
+ assert.equal(renamedMinimal.data.version,afterRename.version);
+ const sceneAfterRename=await request(renamePath,'PUT',{version:renameVersion,elements:[{id:'scene save'}]});
+ assert.equal(sceneAfterRename.data.name,'Minimal rename');
+ assert.equal(sceneAfterRename.data.version,renameVersion+1);
+ apiError(await request(renamePath,'PUT',{version:renameVersion,name:'Stale rename'}),'VERSION_CONFLICT');
  assert.equal(Object.hasOwn(renamedMinimal.data,'elements'),false);
  assert.equal((await request(renamePath,'DELETE')).r.status,200);
- ok('metadata-only renames advance the version in full and minimal responses and reject stale renames and scene saves');
+ ok('metadata-only renames keep the scene version and history, and still honor an explicit version');
  const metadataCollection=(await request('/collections','POST',{name:'Temporary'})).data;
  const cacheFixture=(await request('/drawings','POST',{name:'Cache',collectionId:metadataCollection.id,preview:'<svg/>'})).data;
  const cachePath='/drawings/'+cacheFixture.id;
@@ -279,7 +289,7 @@ try{
   const next=await request(cachePath,'GET',undefined,'alice',{'If-None-Match':previous.r.headers.get('etag')});
   assert.equal(next.r.status,200);
   assert.equal(next.data[key],expected);
-  assert.equal(next.data.version,previous.data.version+(key==='name'?1:0));
+  assert.equal(next.data.version,previous.data.version);
   assert.notEqual(next.r.headers.get('etag'),previous.r.headers.get('etag'));
   previous=next;
  }
@@ -308,9 +318,8 @@ try{
  ok('minimal gzip saves preserve authorization and CAS; invalid encodings and inflated byte limits are enforced; history reports unlimited retention');
 
  for(const [label,changes,minimal] of [
-  ['scene',{elements:[{id:'first'}]},false],
-  ['preview',{preview:'<svg id="first"/>'},true],
-  ['metadata',{name:'Renamed'},false],
+  ['full',{elements:[{id:'first'}]},false],
+  ['minimal',{elements:[{id:'first'}],name:'Renamed',preview:'<svg id="first"/>'},true],
  ]){
   const fixture=(await request('/drawings','POST',{name:'Interleaved save',elements:[{id:'original'}]})).data;
   const path='/drawings/'+fixture.id;
@@ -323,7 +332,136 @@ try{
   assert.equal(saved.data.name,changes.name??fixture.name);
   await request(path,'DELETE');
  }
- ok('scene, preview and metadata PUTs acknowledge their own revisions despite an interleaved peer save');
+ ok('full and minimal scene PUTs acknowledge their own revisions despite an interleaved peer save');
+
+ const shape=(id,version=1,extra={})=>({id,type:'rectangle',version,versionNonce:version,...extra});
+ const newScene=async(name,scene)=>{
+  const drawing=(await request('/drawings','POST',{name,...scene})).data;
+  const path='/drawings/'+drawing.id;
+  return {path,read:async()=>(await request(path)).data,events:async()=>(await request(path+'/events?sessionId=reader&since=0')).data,patch:(changes,identity='alice',headers={})=>request(path+'/scene','PATCH',{upserts:[],removedIds:[],...changes},identity,headers)};
+ };
+ const deltas=await newScene('Deltas',{elements:[shape('a'),shape('b'),shape('c')],appState:{viewBackgroundColor:'#fff',gridSize:20},preview:'<svg/>'});
+ const patched=await deltas.patch({baseVersion:1,upserts:[shape('b',2),shape('d')],removedIds:['a'],moves:[['d',null]],check:{count:3,versions:4}},'alice',{'X-Socket-Id':'tab-1'});
+ assert.equal(patched.r.status,200);
+ assert.equal(patched.data.version,2);
+ assert.equal('elements'in patched.data,false);
+ const afterPatch=await deltas.read();
+ assert.deepEqual(afterPatch.elements,[shape('d'),shape('b',2),shape('c')]);
+ assert.deepEqual(afterPatch.appState,{viewBackgroundColor:'#fff',gridSize:20});
+ assert.equal(afterPatch.preview,'<svg/>');
+ const deltaHistory=(await request(deltas.path+'/history')).data;
+ assert.equal(deltaHistory.totalCount,1);
+ assert.deepEqual((await request(deltas.path+'/history/'+deltaHistory.snapshots[0].id)).data.elements,[shape('a'),shape('b'),shape('c')]);
+ const relayed=await deltas.events();
+ assert.equal(relayed.version,2);
+ assert.deepEqual(relayed.events.map(({event,sessionId,payload})=>({event,sessionId,payload})),[{event:'scene-delta',sessionId:'tab-1',payload:{baseVersion:1,version:2,drawingId:deltas.path.split('/').pop(),upserts:[shape('b',2),shape('d')],removedIds:['a'],moves:[['d',null]]}}]);
+ ok('scene patches save, snapshot and relay element additions, edits, removals and moves as one revision');
+
+ apiError(await deltas.patch({baseVersion:1,upserts:[shape('late')]}),'VERSION_CONFLICT');
+ assert.equal((await deltas.patch({baseVersion:1})).data.currentVersion,2);
+ for(const mismatch of [
+  {removedIds:['missing']},
+  {removedIds:['b'],upserts:[shape('b',3)]},
+  {upserts:[shape('x'),shape('x')]},
+  {moves:[['missing',null]]},
+  {moves:[['b','missing']]},
+  {moves:[['b',null],['b','c']]},
+  {upserts:[shape('x')],check:{count:3,versions:4}},
+  {upserts:[shape('x')],check:{count:4,versions:4}},
+ ])apiError(await deltas.patch({baseVersion:2,...mismatch}),'DELTA_MISMATCH');
+ for(const invalid of [{},{baseVersion:'2'},{baseVersion:2,upserts:[{}]},{baseVersion:2,removedIds:[1]},{baseVersion:2,moves:[['b']]},{baseVersion:2,check:{count:'3',versions:1}}])apiError(await deltas.patch(invalid),'INVALID_SCENE_CHANGES');
+ apiError(await deltas.patch({baseVersion:2,appState:[]}),'INVALID_APP_STATE');
+ apiError(await deltas.patch({baseVersion:2,files:{evil:{dataURL:'https://evil.test/image.png'}}}),'UNTRUSTED_IMAGE_REFERENCE');
+ apiError(await deltas.patch({baseVersion:2},'bob'),'DRAWING_NOT_FOUND');
+ apiError(await deltas.patch({baseVersion:2},null),'AUTH_REQUIRED');
+ apiError(await deltas.patch({baseVersion:2},'alice',{Origin:'http://evil.test'}),'CSRF_ORIGIN_REJECTED');
+ apiError(await request(deltas.path+'/scene'),'METHOD_NOT_ALLOWED');
+ assert.deepEqual(await deltas.read(),afterPatch);
+ assert.equal((await deltas.events()).events.length,1);
+ const racing=await Promise.all(['x','y'].map(id=>deltas.patch({baseVersion:2,upserts:[shape(id)]})));
+ assert.deepEqual(racing.map(({r})=>r.status).sort(),[200,409]);
+ apiError(racing.find(({r})=>r.status===409),'VERSION_CONFLICT');
+ assert.equal((await deltas.read()).elements.length,4);
+ assert.equal((await deltas.events()).events.length,2,'a losing save must not relay its delta');
+ ok('scene patches that are stale, mismatched, malformed, foreign or racing change nothing');
+
+ const pixel={id:'photo',mimeType:'image/png',dataURL:'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aWQAAAABJRU5ErkJggg=='};
+ const withFile=await deltas.patch({baseVersion:3,upserts:[shape('img',1,{type:'image',fileId:'photo'})],files:{photo:pixel},appState:{viewBackgroundColor:'#000',gridSize:null}});
+ assert.equal(withFile.r.status,200);
+ const stored=await deltas.read();
+ assert.equal(stored.files.photo.dataURL,'/api/files/'+stored.id+'/photo');
+ const fileEvent=(await deltas.events()).events.at(-1).payload;
+ assert.equal(fileEvent.files.photo.dataURL,stored.files.photo.dataURL,'relayed deltas must reference images instead of embedding them');
+ assert.deepEqual(fileEvent.appState,{viewBackgroundColor:'#000',gridSize:null});
+ await deltas.patch({baseVersion:4,upserts:[shape('huge',1,{text:'x'.repeat(600*1024)})]});
+ await request(deltas.path,'PUT',{version:5,elements:[shape('b',9)]},'alice',{'X-Socket-Id':'not valid!'});
+ const announced=await deltas.events();
+ assert.deepEqual(announced.events.slice(-2).map(({event,sessionId,payload})=>[event,sessionId,payload.version,'upserts'in payload]),[['scene-saved','server',5,false],['scene-saved','server',6,false]]);
+ assert.equal(announced.version,6);
+ ok('patched images are stored once; oversized deltas and full saves are announced without their content');
+
+ const beforePreview=await deltas.read();
+ const previewOnly=await request(deltas.path,'PUT',{preview:'<svg id="new"/>',expectedVersion:6},'alice',{Prefer:'return=minimal'});
+ assert.equal(previewOnly.data.version,6);
+ assert.equal('skipped'in previewOnly.data,false);
+ assert.equal((await request(deltas.path+'/preview')).data.preview,'<svg id="new"/>');
+ const stalePreview=await request(deltas.path,'PUT',{preview:'<svg id="stale"/>',expectedVersion:5},'alice',{Prefer:'return=minimal'});
+ assert.equal(stalePreview.r.status,200);
+ assert.equal(stalePreview.data.skipped,true);
+ assert.deepEqual({...await deltas.read(),updatedAt:0},{...beforePreview,preview:'<svg id="new"/>',updatedAt:0});
+ assert.equal((await request(deltas.path+'/history')).data.totalCount,5);
+ const bucket=await mf.getR2Bucket('BUCKET');
+ const sceneObjects=async()=>(await bucket.list({prefix:'alice/scenes/'+stored.id+'/'})).objects.length;
+ assert.equal(await sceneObjects(),6,'a replaced preview must not leave its scene object behind');
+ const reads=await Promise.all(Array.from({length:12},(_,i)=>i%3?request(deltas.path):request(deltas.path,'PUT',{preview:'<svg id="'+i+'"/>',expectedVersion:6})));
+ assert.ok(reads.every(({r})=>r.status===200),'reads must survive a concurrent preview replacement');
+ assert.equal(await sceneObjects(),6);
+ const combined=(fields)=>request(deltas.path,'PUT',{name:'Combined',preview:'<svg id="combined"/>',...fields});
+ const staleCombined=await combined({expectedVersion:5});
+ assert.deepEqual([staleCombined.r.status,staleCombined.data.version,staleCombined.data.name],[200,6,beforePreview.name]);
+ assert.notEqual((await request(deltas.path+'/preview')).data.preview,'<svg id="combined"/>');
+ const eventsBefore=(await deltas.events()).events.length;
+ const savedTogether=await combined({expectedVersion:6});
+ assert.deepEqual([savedTogether.data.version,savedTogether.data.name,savedTogether.data.preview],[6,'Combined','<svg id="combined"/>']);
+ apiError(await combined({version:5}),'VERSION_CONFLICT');
+ apiError(await combined({collectionId:'missing'}),'COLLECTION_NOT_FOUND');
+ const renames=await Promise.all(['R1','R2','R3'].map((name,i)=>request(deltas.path,'PUT',{name,preview:'<svg id="r'+i+'"/>'})));
+ assert.deepEqual(renames.map(({r,data})=>[r.status,data.version,data.name]),[[200,6,'R1'],[200,6,'R2'],[200,6,'R3']]);
+ assert.equal((await request(deltas.path+'/history')).data.totalCount,5);
+ assert.equal((await deltas.events()).events.length,eventsBefore);
+ assert.equal(await sceneObjects(),6);
+ ok('a name or collection sent with a thumbnail keeps the version and history and obeys the same guards');
+ ok('thumbnail saves keep the version and history, skip stale renders and stay consistent with concurrent reads');
+
+ const restorable=await newScene('Restore',{elements:[shape('kept',1),shape('gone',1)],appState:{viewBackgroundColor:'#111'}});
+ await restorable.patch({baseVersion:1,upserts:[shape('kept',7),shape('later',3)],removedIds:['gone'],appState:{viewBackgroundColor:'#222',defaultElementStyle:{strokeColor:'#1971c2'}}});
+ const target=(await request(restorable.path+'/history')).data.snapshots[0];
+ const restored=await request(restorable.path+'/history/'+target.id+'/restore','POST',{});
+ assert.equal(restored.r.status,200);
+ assert.equal(restored.data.version,3);
+ assert.deepEqual(restored.data.elements.map(({id,version,isDeleted})=>[id,version,isDeleted===true]),[['kept',8,false],['gone',8,false],['later',8,true]]);
+ assert.deepEqual(restored.data.appState,{viewBackgroundColor:'#111',defaultElementStyle:{strokeColor:'#1971c2'}});
+ assert.equal((await restorable.events()).events.at(-1).event,'scene-saved');
+ assert.equal((await request(restorable.path+'/history')).data.totalCount,2);
+ apiError(await request(restorable.path+'/history/'+target.id+'/restore','POST',{},'bob'),'DRAWING_NOT_FOUND');
+ ok('history restores supersede newer copies, tombstone later elements and keep board settings');
+
+ const style={strokeColor:'#1971c2',strokeWidth:2};
+ assert.equal((await request('/auth/preferences','PUT',{defaultElementStyle:style})).r.status,200);
+ assert.deepEqual((await request('/auth/preferences')).data.preferences.defaultElementStyle,style);
+ for(const bad of ['red',{},{strokeWidth:'wide'},{unknown:1}])apiError(await request('/auth/preferences','PUT',{defaultElementStyle:bad}),'INVALID_PREFERENCES');
+ assert.deepEqual((await request('/auth/preferences')).data.preferences.defaultElementStyle,style);
+ assert.equal((await request('/auth/preferences','PUT',{defaultElementStyle:null})).data.preferences.defaultElementStyle,null);
+ const board=await newScene('Board style',{elements:[shape('a')],appState:{gridSize:20}});
+ await request(board.path,'PUT',{version:1,appState:{gridSize:20,defaultElementStyle:style}});
+ await request(board.path,'PUT',{version:2,elements:[shape('a',2)],appState:{gridSize:30}});
+ assert.deepEqual((await board.read()).appState,{gridSize:30,defaultElementStyle:style});
+ apiError(await request(board.path,'PUT',{version:3,appState:{defaultElementStyle:{strokeWidth:'wide'}}}),'INVALID_APP_STATE');
+ await board.patch({baseVersion:3,appState:{gridSize:30,defaultElementStyle:null}});
+ assert.deepEqual((await board.read()).appState,{gridSize:30});
+ ok('account and board default styles are validated, survive ordinary saves and can be cleared');
+ for(const {path} of [deltas,restorable,board])await request(path,'DELETE');
+ assert.equal(await sceneObjects(),0);
 
  assert.equal((await request('/auth/preferences')).data.preferences.appendDroppedDrawings,false);
  const setPreference=await request('/auth/preferences','PUT',compressed({appendDroppedDrawings:true}),'alice',compressedHeaders);
@@ -357,7 +495,7 @@ try{
  let saved=(await request('/drawings/'+d.id,'PUT',{version:d.version,elements:[e],appState:{viewBackgroundColor:'#fff'}})).data;assert.equal(saved.elements.length,1);assert.equal(saved.version,2);
  apiError(await request('/drawings/'+d.id,'PUT',{version:1,elements:[]}),'VERSION_CONFLICT');assert.equal((await request('/drawings/'+d.id)).data.elements.length,1);ok('R2 scene persistence and optimistic conflict protection');
  const pair=await Promise.all([request('/drawings/'+d.id,'PUT',{version:2,elements:[{...e,x:20}]}),request('/drawings/'+d.id,'PUT',{version:2,elements:[{...e,x:30}]})]);assert.deepEqual(pair.map(x=>x.r.status).sort(),[200,409]);apiError(pair.find(x=>x.r.status===409),'VERSION_CONFLICT');ok('simultaneous D1 writes have exactly one winner');
- let h=(await request('/drawings/'+d.id+'/history')).data;assert.equal(h.totalCount,2);let s=(await request('/drawings/'+d.id+'/history/'+h.snapshots[1].id)).data;assert.equal(s.elements.length,0);assert.equal((await request('/drawings/'+d.id+'/history/'+h.snapshots[1].id+'/restore','POST',{})).r.status,200);assert.equal((await request('/drawings/'+d.id)).data.elements.length,0);assert.equal((await request('/drawings/'+d.id+'/history')).data.totalCount,3);ok('history read and restore preserve a reversible snapshot');
+ let h=(await request('/drawings/'+d.id+'/history')).data;assert.equal(h.totalCount,2);let s=(await request('/drawings/'+d.id+'/history/'+h.snapshots[1].id)).data;assert.equal(s.elements.length,0);assert.equal((await request('/drawings/'+d.id+'/history/'+h.snapshots[1].id+'/restore','POST',{})).r.status,200);assert.equal((await request('/drawings/'+d.id)).data.elements.every(x=>x.isDeleted),true);assert.equal((await request('/drawings/'+d.id+'/history')).data.totalCount,3);ok('history read and restore preserve a reversible snapshot');
  const image=Uint8Array.from(Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aWQAAAABJRU5ErkJggg==','base64'));
  const up=await request('/drawings/'+d.id+'/files/image1','PUT',image,'alice',{'Content-Type':'image/png'});assert.equal(up.r.status,200);const f={id:'image1',mimeType:'image/png',dataURL:up.data.url,created:1};saved=(await request('/drawings/'+d.id,'PUT',{files:{image1:f}})).data;assert.equal(Object.keys(saved.files).length,1);assert.equal((await request('/files/'+d.id+'/image1')).data.byteLength,image.length);assert.equal((await request('/files/'+d.id+'/image1','GET',undefined,'bob')).r.status,404);ok('R2 image upload, private download, and file reference persistence');
  await assertRevalidation('/files/'+d.id+'/image1','DRAWING_NOT_FOUND',false);

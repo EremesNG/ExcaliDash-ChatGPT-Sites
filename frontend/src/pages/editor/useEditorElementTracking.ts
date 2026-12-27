@@ -1,13 +1,14 @@
 import { useCallback, useRef } from "react";
 import {
-  getElementContentSig,
+  matchesElementContent,
+  snapshotElementContent,
 } from "../../utils/sync";
 
 type ElementVersionInfo = {
   version: number;
   versionNonce: number;
   updated: number;
-  contentSig: string;
+  content: ReturnType<typeof snapshotElementContent>;
 };
 
 const getUpdated = (element: any): number =>
@@ -23,24 +24,18 @@ export const useEditorElementTracking = () => {
       version: element.version ?? 0,
       versionNonce: element.versionNonce ?? 0,
       updated: getUpdated(element),
-      contentSig: getElementContentSig(element),
+      content: snapshotElementContent(element),
     });
   }, []);
 
-  const hasElementChanged = useCallback((element: any) => {
+  const hasElementChanged = useCallback((element: any, status?: unknown) => {
     const previous = elementVersionMap.current.get(element.id);
-    if (!previous) return true;
-    const nextVersion = element.version ?? 0;
-    const nextNonce = element.versionNonce ?? 0;
-    const nextUpdated =
-      typeof element?.updated === "number"
-        ? element.updated
-        : Number(element?.updated) || 0;
     return (
-      previous.version !== nextVersion ||
-      previous.versionNonce !== nextNonce ||
-      previous.updated !== nextUpdated ||
-      previous.contentSig !== getElementContentSig(element)
+      !previous ||
+      previous.version !== (element.version ?? 0) ||
+      previous.versionNonce !== (element.versionNonce ?? 0) ||
+      previous.updated !== getUpdated(element) ||
+      !matchesElementContent(previous.content, element, status)
     );
   }, []);
 

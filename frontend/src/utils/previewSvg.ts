@@ -5,15 +5,14 @@ import {
   thumbnailTargetPx,
 } from "./previewThumbnails";
 import { isRehydratableRef } from "./rehydrateFiles";
-/**
- * `id` of the whole-scene raster. The dashboard's dark theme inverts vector
- * previews and counter-inverts embedded photos; this image must be inverted
- * like vector content, so `normalizePreviewSvg` leaves it untagged.
- */
-export const SCENE_RASTER_IMAGE_ID = "excalidash-scene-raster";
+import { SCENE_RASTER_IMAGE_ID } from "./renderPreview";
+
 const MAX_PREVIEW_FETCHES = 3;
 let activePreviewFetches = 0;
 const previewQueue: Array<() => void> = [];
+
+export const hasPendingPreviewFetches = (): boolean =>
+  activePreviewFetches > 0 || previewQueue.length > 0;
 
 export const queuePreviewFetch = <T>(
   signal: AbortSignal,
@@ -235,6 +234,36 @@ export const prepareStoredPreview = async (
     }
   }
   return normalizeSvgElement(svg);
+};
+
+let previewScopeCounter = 0;
+
+/** A prefix unique to one inline preview in this document. */
+export const createPreviewIdScope = (drawingId: string): string =>
+  `p${++previewScopeCounter}-${drawingId.replace(/[^A-Za-z0-9_-]/g, "")}-`;
+
+/**
+ * Inline SVGs share the document's id namespace. Excalidraw names image
+ * symbols after their fileId, so two cards whose different images share a
+ * fileId would paint each other's bitmap. Prefix every id and every internal
+ * reference to it (`href="#…"`, `xlink:href="#…"`, `url(#…)`).
+ * Input is serializer output (normalizeSvgElement), so attributes are
+ * double-quoted.
+ */
+export const scopePreviewSvgIds = (svg: string, prefix: string): string => {
+  const ids = new Set<string>();
+  for (const match of svg.matchAll(/\sid="([^"]+)"/g)) ids.add(match[1]);
+  if (ids.size === 0) return svg;
+  return svg
+    .replace(/(\sid=")([^"]+)(")/g, `$1${prefix}$2$3`)
+    .replace(/(\s(?:xlink:)?href="#)([^"]+)(")/g, (all, start, id, end) =>
+      ids.has(id) ? `${start}${prefix}${id}${end}` : all,
+    )
+    .replace(
+      /url\((&quot;|'|")?#([^)'"&\s]+)(&quot;|'|")?\)/g,
+      (all, open = "", id, close = "") =>
+        ids.has(id) ? `url(${open}#${prefix}${id}${close})` : all,
+    );
 };
 
 export const normalizePreviewSvg = (
