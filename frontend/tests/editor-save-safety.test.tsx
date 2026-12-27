@@ -12,6 +12,7 @@ import { useEditorSceneLoader } from "../src/pages/editor/useEditorSceneLoader";
 import { useEditorCollaboration } from "../src/pages/editor/useEditorCollaboration";
 import { api as pollingClient } from "../src/api/client";
 import { reconcileElements } from "../src/utils/sync";
+import { bumpAuthSessionGeneration } from "../src/utils/authSession";
 const { route } = vi.hoisted(() => ({ route: { id: "drawing" } }));
 vi.mock("react-router-dom", () => ({
   useParams: () => route,
@@ -32,6 +33,7 @@ vi.mock("../src/api", () => ({
   // Scene patches are covered against the Worker in adapter.integration.mjs.
   isScenePatchSupported: vi.fn(() => false),
   patchDrawingScene: vi.fn(),
+  classifyScenePatchError: vi.fn(),
   isAxiosError: (error: any) => Boolean(error.response),
 }));
 vi.mock("../src/utils/imageCompression", () => ({
@@ -412,6 +414,13 @@ describe("conflict reconciliation", () => {
     );
     expect(h.refs.latestElements.current).toEqual(merged!.elements);
   });
+  it("takes the saved copy of an element without unsaved changes even when revision metadata is unchanged", async () => {
+    const original = element("local", 1, { x: 0 });
+    const h = makeHarness([original]);
+    const saved = element("local", 1, { x: 100 });
+    vi.mocked(api.getDrawing).mockResolvedValueOnce({ version: 2, elements: [saved], files: {} } as never);
+    expect((await reloadAndReconcile(h.refs, "drawing", [original], {}))!.elements).toEqual([saved]);
+  });
   it("preserves live geometry changed during an HTTP read even when revision metadata is unchanged", async () => {
     const original = element("local", 1, { x: 0 });
     const h = makeHarness([original]);
@@ -440,6 +449,34 @@ describe("conflict reconciliation", () => {
   });
 });
 describe("serialized saves", () => {
+  it.each([
+    ["never falls back to a full save after the account changed", true, 0],
+    ["finishes a rejected delta with a full save after leaving the editor", false, 1],
+  ])("%s", async (_name, switchAccount, fullSaves) => {
+    vi.mocked(api.isScenePatchSupported).mockReturnValue(true);
+    vi.mocked(api.classifyScenePatchError).mockReturnValue("rejected");
+    const patch = deferred<never>();
+    vi.mocked(api.patchDrawingScene).mockReturnValueOnce(patch.promise);
+    const h = makeHarness([element("local"), element("other")]);
+    await act(async () => {
+      renderer = create(<h.Harness />);
+    });
+    h.setLive([element("local", 2), element("other")]);
+    let save!: Promise<unknown>;
+    await act(async () => {
+      save = h.persistence.enqueueSceneSave("drawing", h.editor.getSceneElementsIncludingDeleted(), appState);
+    });
+    expect(api.patchDrawingScene).toHaveBeenCalledTimes(1);
+    await act(async () => renderer?.unmount());
+    renderer = undefined;
+    if (switchAccount) bumpAuthSessionGeneration();
+    await act(async () => {
+      patch.reject({ response: { status: 409, data: { code: "DELTA_MISMATCH" } } });
+      await save;
+    });
+    expect(api.saveDrawing).toHaveBeenCalledTimes(fullSaves);
+    vi.mocked(api.isScenePatchSupported).mockReturnValue(false);
+  });
   it("sends nothing when the scene already matches the confirmed version", async () => {
     vi.mocked(api.isScenePatchSupported).mockReturnValue(true);
     vi.mocked(api.patchDrawingScene).mockResolvedValue({ version: 2 } as never);

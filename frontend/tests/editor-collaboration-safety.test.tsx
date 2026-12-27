@@ -1,4 +1,4 @@
-import { createSceneBase } from "../src/pages/editor/sceneBase";
+import { createSceneBase, prepareScenePatch } from "../src/pages/editor/sceneBase";
 import { getElementOrder } from "../src/pages/editor/shared";
 import React, { useLayoutEffect } from "react";
 import { act, create, type ReactTestRenderer } from "react-test-renderer";
@@ -918,6 +918,82 @@ describe("remote collaboration staging", () => {
       element("live", 1, { x: 100 }),
     ]);
     expect(h.refs.latestFilesRef.current).toEqual(files);
+  });
+  describe("saved edits that keep their revision metadata", () => {
+    const at = (x: number, extra = {}) => element("shape", 1, { x, ...extra });
+    const openAtVersionOne = async (elements: any[], live = elements) => {
+      const h = makeHarness();
+      const sceneBaseRef = ref(createSceneBase(1, elements, {}, {}));
+      const currentDrawingVersionRef = ref<number | null>(1);
+      Object.assign(h.input, { sceneBaseRef, currentDrawingVersionRef });
+      await mount(h.Harness);
+      h.setLive(live);
+      return { ...h, sceneBaseRef, currentDrawingVersionRef };
+    };
+    const deliver = (baseVersion: number, upserts: any[], extra = {}) =>
+      sockets[0].handlers.get("scene-delta")({
+        drawingId: "drawing", baseVersion, version: baseVersion + 1, upserts, removedIds: [], ...extra,
+      });
+
+    it("applies the peer's delta when its live frame was lost, so the next save cannot undo it", async () => {
+      const h = await openAtVersionOne([at(0)]);
+      deliver(1, [at(100)]);
+      await flushFrames();
+      expect(h.refs.latestElementsRef.current).toEqual([at(100)]);
+      expect(h.currentDrawingVersionRef.current).toBe(2);
+      expect(
+        prepareScenePatch("drawing", h.sceneBaseRef.current!, [at(100), element("a", 1), element("b", 1)], {}, {})
+          ?.patch.upserts ?? [],
+      ).not.toContainEqual(expect.objectContaining({ id: "shape" }));
+    });
+    it("applies consecutive deltas received before one frame", async () => {
+      const h = await openAtVersionOne([at(0)]);
+      deliver(1, [at(100)]);
+      deliver(2, [at(200)]);
+      await flushFrames();
+      expect(h.refs.latestElementsRef.current).toEqual([at(200)]);
+    });
+    it("applies a delta while an earlier one still waits for its images", async () => {
+      vi.mocked(rehydrateFilesFromUrls).mockReturnValueOnce(new Promise(() => {}));
+      const h = await openAtVersionOne([at(0)]);
+      deliver(1, [at(100)], { files: { photo: { id: "photo", dataURL: "/api/files/drawing/photo" } } });
+      await flushFrames();
+      expect(h.currentDrawingVersionRef.current).toBe(1);
+      deliver(2, [at(200)]);
+      await flushFrames();
+      expect(h.refs.latestElementsRef.current).toEqual([at(200)]);
+    });
+    it("keeps an unsaved local change over the peer's delta", async () => {
+      const h = await openAtVersionOne([at(0)], [at(50)]);
+      deliver(1, [at(100)]);
+      await flushFrames();
+      expect(h.editor.getSceneElementsIncludingDeleted()).toEqual([at(50)]);
+    });
+    it("applies a peer's image edit although this tab has already loaded the image", async () => {
+      const image = { type: "image", fileId: "photo" };
+      const h = await openAtVersionOne(
+        [at(0, { ...image, status: "pending" })],
+        [at(0, { ...image, status: "saved" })],
+      );
+      deliver(1, [at(100, { ...image, status: "pending" })]);
+      await flushFrames();
+      expect(h.refs.latestElementsRef.current).toMatchObject([{ x: 100 }]);
+    });
+    it("applies them from a catch-up read, which is retried after a network failure", async () => {
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+      const h = await openAtVersionOne([at(0)]);
+      Object.assign(window, { setTimeout, clearTimeout });
+      vi.mocked(api.getDrawing)
+        .mockRejectedValueOnce(new Error("offline"))
+        .mockResolvedValue({ version: 2, elements: [at(100)], files: {}, appState: {} } as never);
+      await act(async () => sockets[0].ack({ user: me, version: 2 }));
+      expect(h.currentDrawingVersionRef.current).toBe(1);
+      await act(() => vi.advanceTimersByTimeAsync(1000));
+      await flushFrames();
+      expect(h.refs.latestElementsRef.current).toEqual([at(100)]);
+      expect(h.currentDrawingVersionRef.current).toBe(2);
+      warn.mockRestore();
+    });
   });
   it("ignores room catchup reads that finish after switching drawings", async () => {
     const h = makeHarness();

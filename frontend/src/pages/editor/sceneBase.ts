@@ -56,6 +56,21 @@ export const matchesRevision = (
   revision.index === (element.index ?? null) &&
   matchesElementContent(revision.content, element);
 
+/**
+ * Whether an element holds no unsaved change, so a newer saved copy replaces it
+ * even when both share their revision metadata. An image's status depends on
+ * the bytes this tab has loaded and is not an edit.
+ */
+export const isConfirmedElement = (
+  base: SceneBase | null | undefined,
+  element: any,
+  saved: any,
+): boolean =>
+  matchesRevision(
+    base?.elements.get(element.id),
+    element.type === "image" ? { ...element, status: saved.status } : element,
+  );
+
 const serializeAppState = (appState: unknown): string =>
   JSON.stringify(
     getPersistedAppState(appState as Record<string, any> | null | undefined),

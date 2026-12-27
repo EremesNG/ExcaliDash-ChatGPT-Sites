@@ -223,6 +223,8 @@ export const useEditorPersistence = ({
       } catch (err) {
         const failure = api.classifyScenePatchError(err);
         if (!failure) throw err;
+        // The rejection may arrive after an account switch.
+        if (authGeneration !== getAuthSessionGeneration()) throw err;
         patchUnsupported = failure === "unsupported";
       }
     }

@@ -179,20 +179,23 @@ async function route(req:Request,env:any):Promise<Response>{
   if('preview'in b)next.preview=b.preview;
   return commitScene(d,next,b);
  };
- // Name and collection are not part of the scene: like upstream, they keep its version.
+ // Name, collection and thumbnail are not part of the scene: like upstream, they keep its version.
  const saveMetadata=async(d:DrawingRow,b:DrawingWrite)=>{
   if(b.collectionId!==undefined)await checkCollection(b.collectionId);
   const updated=await first('UPDATE drawings SET name=COALESCE(?,name),collectionId=CASE WHEN ? THEN ? ELSE collectionId END,updatedAt=? WHERE id=? AND userId=? AND version=COALESCE(?,version) RETURNING *',b.name===undefined?null:nameOf(b.name),Number(b.collectionId!==undefined),b.collectionId??null,now(),d.id,userId,b.version??null);
   if(!updated)throw conflict(await currentVersion(d));
   return updated;
  };
- // A thumbnail is derived data: no new version or snapshot, and a newer save wins over it.
+ // A thumbnail is derived data: a newer save wins over it. With `expectedVersion` the whole write is skipped, like upstream; otherwise a name or collection sent with it is still saved.
  const savePreview=async(d:DrawingRow,b:DrawingWrite)=>{
   if(b.version!==undefined&&b.version!==d.version)throw conflict(d.version);
   if(b.expectedVersion!==undefined&&b.expectedVersion!==d.version)return {...d,skipped:true};
+  const name=b.name===undefined?null:nameOf(b.name),moves=b.collectionId!==undefined;
+  if(moves)await checkCollection(b.collectionId);
   const key=await putScene(d.id,{...await readScene(d),preview:b.preview??null});
-  const updated=await first('UPDATE drawings SET sceneKey=?,updatedAt=? WHERE id=? AND userId=? AND version=? AND sceneKey=? RETURNING *',key,now(),d.id,userId,d.version,d.sceneKey);
+  const updated=await first('UPDATE drawings SET name=COALESCE(?,name),collectionId=CASE WHEN ? THEN ? ELSE collectionId END,sceneKey=?,updatedAt=? WHERE id=? AND userId=? AND version=? AND sceneKey=? RETURNING *',name,Number(moves),b.collectionId??null,key,now(),d.id,userId,d.version,d.sceneKey);
   await bucket.delete(updated?d.sceneKey:key);
+  if(!updated&&b.expectedVersion===undefined&&(name!==null||moves))return saveMetadata(d,b);
   return updated??{...await ownDrawing(d.id),skipped:true};
  };
  if(p[0]==='csrf-token')return json({token:'<REDACTED>',header:'x-csrf-token'});
@@ -302,7 +305,7 @@ async function route(req:Request,env:any):Promise<Response>{
   if(method==='PUT'){
    const b=await body(req);
    const writes=(...fields:string[])=>fields.some(field=>b?.[field]!==undefined);
-   const saver=writes('elements','appState','files')?save:!writes('preview')?saveMetadata:writes('name','collectionId')?save:savePreview;
+   const saver=writes('elements','appState','files')?save:writes('preview')?savePreview:saveMetadata;
    const updated=await saver(d,b);
    if(/(?:^|[,;\s])return=minimal(?:$|[,;\s])/i.test(req.headers.get('Prefer')||''))return json({...minimalDrawing(updated),...(updated.skipped?{skipped:true}:{})});
    return json(await publicDrawing(updated));

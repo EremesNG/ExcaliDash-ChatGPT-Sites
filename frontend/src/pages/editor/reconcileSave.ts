@@ -7,7 +7,11 @@ import {
   type CommittedScene,
 } from "../../utils/sync";
 import { mergeRemoteAppState } from "./appStateReconciliation";
-import { createSceneBase, type SceneBase } from "./sceneBase";
+import {
+  createSceneBase,
+  isConfirmedElement,
+  type SceneBase,
+} from "./sceneBase";
 import {
   filesNeedRehydration,
   rehydrateFilesFromUrls,
@@ -61,7 +65,8 @@ export const reloadAndReconcile = async (
     reconcileElements(localElements, liveElements),
     remoteElements,
     liveAppState,
-    true,
+    (local, saved) =>
+      !isConfirmedElement(refs.sceneBase?.current, local, saved),
   );
   refs.committedScene?.commit(
     remote.version,

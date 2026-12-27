@@ -416,6 +416,21 @@ try{
  const reads=await Promise.all(Array.from({length:12},(_,i)=>i%3?request(deltas.path):request(deltas.path,'PUT',{preview:'<svg id="'+i+'"/>',expectedVersion:6})));
  assert.ok(reads.every(({r})=>r.status===200),'reads must survive a concurrent preview replacement');
  assert.equal(await sceneObjects(),6);
+ const combined=(fields)=>request(deltas.path,'PUT',{name:'Combined',preview:'<svg id="combined"/>',...fields});
+ const staleCombined=await combined({expectedVersion:5});
+ assert.deepEqual([staleCombined.r.status,staleCombined.data.version,staleCombined.data.name],[200,6,beforePreview.name]);
+ assert.notEqual((await request(deltas.path+'/preview')).data.preview,'<svg id="combined"/>');
+ const eventsBefore=(await deltas.events()).events.length;
+ const savedTogether=await combined({expectedVersion:6});
+ assert.deepEqual([savedTogether.data.version,savedTogether.data.name,savedTogether.data.preview],[6,'Combined','<svg id="combined"/>']);
+ apiError(await combined({version:5}),'VERSION_CONFLICT');
+ apiError(await combined({collectionId:'missing'}),'COLLECTION_NOT_FOUND');
+ const renames=await Promise.all(['R1','R2','R3'].map((name,i)=>request(deltas.path,'PUT',{name,preview:'<svg id="r'+i+'"/>'})));
+ assert.deepEqual(renames.map(({r,data})=>[r.status,data.version,data.name]),[[200,6,'R1'],[200,6,'R2'],[200,6,'R3']]);
+ assert.equal((await request(deltas.path+'/history')).data.totalCount,5);
+ assert.equal((await deltas.events()).events.length,eventsBefore);
+ assert.equal(await sceneObjects(),6);
+ ok('a name or collection sent with a thumbnail keeps the version and history and obeys the same guards');
  ok('thumbnail saves keep the version and history, skip stale renders and stay consistent with concurrent reads');
 
  const restorable=await newScene('Restore',{elements:[shape('kept',1),shape('gone',1)],appState:{viewBackgroundColor:'#111'}});

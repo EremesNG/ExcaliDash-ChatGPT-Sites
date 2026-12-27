@@ -43,7 +43,9 @@ export const reconcileElements = (
   localElements: readonly any[],
   remoteElements: readonly any[],
   localAppState?: any,
-  preferLocalOnEqual = false,
+  preferLocalOnEqual:
+    | boolean
+    | ((localEl: any, remoteEl: any) => boolean) = false,
 ): any[] => {
   const localMap = new Map<string, any>();
 
@@ -99,11 +101,14 @@ export const reconcileElements = (
 
     // An HTTP snapshot may predate a live interaction with equal metadata.
     // Socket frames still accept changing content in their delivery order.
-    if (preferLocalOnEqual) return;
+    if (preferLocalOnEqual === true) return;
 
     // If the metadata says "equal" but content differs, accept the remote element.
     // This enables live shape creation/move frames that don't bump version fields.
-    if (!matchesElementContent(snapshotElementContent(localEl), remoteEl)) {
+    if (
+      !matchesElementContent(snapshotElementContent(localEl), remoteEl) &&
+      !(preferLocalOnEqual && preferLocalOnEqual(localEl, remoteEl))
+    ) {
       localMap.set(remoteEl.id, remoteEl);
     }
   });

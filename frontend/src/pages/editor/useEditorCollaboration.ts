@@ -38,10 +38,12 @@ import { mergeRemoteAppState } from "./appStateReconciliation";
 import { createRoomSocket, type RoomSocket } from "./roomSocket";
 import {
   createSceneBase,
+  isConfirmedElement,
   prepareRemoteDelta,
   type SceneBase,
   type SceneDelta,
 } from "./sceneBase";
+import { classifyUploadError, getUploadRetryDelayMs } from "./uploadRetryPolicy";
 
 type SceneBounds = [number, number, number, number];
 
@@ -199,6 +201,8 @@ export const useEditorCollaboration = ({
     let queuedDeltas: SceneDelta[] = [];
     let gapTimer: number | null = null;
     let baseUpdates: ((base: SceneBase | null) => SceneBase | null)[] = [];
+    // The saved scene on the canvas while its images still hold back the version.
+    let paintedBase: SceneBase | null = null;
     if (import.meta.env.DEV) {
       (window as any).__EXCALIDASH_SOCKET_STATUS__ = {
         connected: socket.connected,
@@ -490,8 +494,17 @@ export const useEditorCollaboration = ({
         };
       }
     };
+    const projectBase = () =>
+      baseUpdates.reduce(
+        (base, update) => update(base),
+        sceneBaseRef?.current ?? null,
+      );
     const advanceVersion = () => {
-      if (pendingFileFetches > 0) return;
+      if (pendingFileFetches > 0) {
+        paintedBase = projectBase();
+        return;
+      }
+      paintedBase = null;
       const remoteVersion = pendingRemoteVersionRef.current;
       if (remoteVersion === null) {
         applyPersistedAppState();
@@ -506,12 +519,7 @@ export const useEditorCollaboration = ({
       ) {
         applyPersistedAppState();
         currentDrawingVersionRef.current = remoteVersion;
-        if (sceneBaseRef) {
-          sceneBaseRef.current = baseUpdates.reduce(
-            (base, update) => update(base),
-            sceneBaseRef.current,
-          );
-        }
+        if (sceneBaseRef) sceneBaseRef.current = projectBase();
         onRemoteVersion?.();
       } else {
         pendingRemoteAppStateRef.current = null;
@@ -639,14 +647,24 @@ export const useEditorCollaboration = ({
             ).map((el: any) => [el.id, el]),
           )
         : null;
+      const stagedBase = fromSnapshot ? projectBase() : null;
+      const isUnsavedLive = (live: any, saved: any) =>
+        !isConfirmedElement(sceneBaseRef?.current, live, saved) &&
+        !isConfirmedElement(paintedBase, live, saved);
+      const isUnsavedPacket = (packet: any, saved: any) =>
+        !isConfirmedElement(stagedBase, packet, saved);
       for (const el of dropInvalidOrderKeys(elements)) {
         const id = el?.id;
         if (typeof id !== "string" || id.length === 0) continue;
         const live = liveById?.get(id);
         if (
           live &&
-          reconcileElements([live], [el], editor?.getAppState?.(), true)[0] !==
-            el
+          reconcileElements(
+            [live],
+            [el],
+            editor?.getAppState?.(),
+            isUnsavedLive,
+          )[0] !== el
         ) {
           continue;
         }
@@ -654,7 +672,12 @@ export const useEditorCollaboration = ({
         // A live packet may still be queued for this frame. Give it the same
         // protection from an older HTTP snapshot as an already-painted edit.
         const [next] = previous
-          ? reconcileElements([previous], [el], undefined, fromSnapshot)
+          ? reconcileElements(
+              [previous],
+              [el],
+              undefined,
+              fromSnapshot && isUnsavedPacket,
+            )
           : [el];
         pendingRemoteElementsRef.current.set(id, next);
       }
@@ -859,7 +882,7 @@ export const useEditorCollaboration = ({
         scheduleRemoteFlush();
       },
     );
-    const catchUpScene = async () => {
+    const catchUpScene = async (failures = 0) => {
       const generation = ++catchupGeneration;
       const receiptsBeforeRead = new Map(fileReceipts);
       try {
@@ -887,6 +910,14 @@ export const useEditorCollaboration = ({
           console.warn(
             "[Editor] Failed to catch up collaboration scene",
             error,
+          );
+          if (classifyUploadError(error) !== "retryable") return;
+          window.setTimeout(
+            () => {
+              if (cancelled || generation !== catchupGeneration) return;
+              void catchUpScene(failures + 1);
+            },
+            getUploadRetryDelayMs(failures + 1, error),
           );
         }
       }
