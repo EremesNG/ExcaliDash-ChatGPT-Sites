@@ -25,3 +25,13 @@ Adapter error responses MUST include a stable `code`, and the frontend MUST show
 - **GIVEN** the Spanish locale
 - **WHEN** a backup upload exceeds the archive size limit
 - **THEN** the response carries `code` `ARCHIVE_UPLOAD_TOO_LARGE` and the UI shows the Spanish message
+
+### Requirement: Supported languages
+
+The interface MUST offer English, French, Spanish, German, Japanese and Chinese, and every Sites-only text and adapter error MUST exist in all six.
+
+#### Scenario: Supported languages
+
+- **GIVEN** a user who selects Japanese
+- **WHEN** they open the Sites share notice or receive an adapter error
+- **THEN** the text is Japanese
