@@ -25,8 +25,8 @@ importan ni restauran datos sobre cuentas de producción.
 ## Actualizar el editor Excalidraw
 
 El editor se actualiza por separado de ExcaliDash. El pin actual es
-`@excalidraw/excalidraw@0.18.0-4372494`, build de excalidraw.com del 4 de diciembre de
-2026 (rama `release`, commit `4372494df0805507ec302026cdc69ae76b9304dc`, canal npm
+`@excalidraw/excalidraw@0.18.0-6917251`, build de excalidraw.com del 17 de diciembre de
+2026 (rama `release`, commit `69172518099dde53f96febec45971759576f4c3a`, canal npm
 `next`). No se sigue un tag móvil ni se actualiza automáticamente.
 
 1. Consultar `https://excalidraw.com/version.json` o ejecutar desde la raíz:
@@ -111,6 +111,20 @@ El editor se actualiza por separado de ExcaliDash. El pin actual es
    previa, siguiendo [DEPLOYMENT.md](DEPLOYMENT.md).
 8. Mantener los bumps del editor separados de las actualizaciones de ExcaliDash:
    un cambio revisado por cada bump, con pin exacto y procedencia actualizada.
+
+## Editor Excalidraw 0.18.0-6917251 — 27 de diciembre de 2026
+
+Sustituye a `0.18.0-4372494` y coincide con npm `next` y con la build de
+excalidraw.com `2026-12-17T16:49:23Z-6917251`. Añade porciones de elipse (propiedad
+`arc`), un menú contextual con submenús, un diálogo de exportación que parte del
+tipo de archivo y la exportación por bloques de PNG grandes. También evita que
+reaparezcan elementos eliminados al volver a enlazar una flecha. Sites conserva
+React 18.3.1. ExcaliDash sigue en `v0.7.0`, sin migraciones D1 ni cambios en el
+almacenamiento.
+
+Antes de publicar, exporta un respaldo `.excalidash` y guárdalo fuera del
+repositorio. Un editor anterior no conoce `arc`: mostraría la elipse completa y
+podría perder ese dato al guardar.
 
 ## Editor Excalidraw 0.18.0-4372494 — 5 de diciembre de 2026
 

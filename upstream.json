@@ -7,15 +7,15 @@
   "updateMode": "manual-reviewed",
   "editor": {
     "package": "@excalidraw/excalidraw",
-    "version": "0.18.0-4372494",
+    "version": "0.18.0-6917251",
     "repository": "https://github.com/excalidraw/excalidraw",
     "branch": "release",
     "channel": "next",
-    "commit": "4372494df0805507ec302026cdc69ae76b9304dc",
-    "releasedAt": "2026-12-04T16:38:34Z",
-    "productionVersion": "2026-12-04T16:38:34Z-4372494",
+    "commit": "69172518099dde53f96febec45971759576f4c3a",
+    "releasedAt": "2026-12-17T16:49:23Z",
+    "productionVersion": "2026-12-17T16:49:23Z-6917251",
     "productionVersionUrl": "https://excalidraw.com/version.json",
-    "integrity": "sha512-1pfF6gB4KFJsgTD1a/sP2BMpqAVI3ofmpt8Rmz598/ZhyGSuCPxpS/55ItBRoEPY+j0HPKLTg2nylOi3bcpvjg==",
+    "integrity": "sha512-OONkDlu+8HLvKmO6bZwmB1S9nkzfEUSqyg0qHeIndY8oskX/saoaL8XFxyP7MqJhLYeafaQmKZd/gRMrOhAVTg==",
     "updateMode": "manual-reviewed"
   }
 }
