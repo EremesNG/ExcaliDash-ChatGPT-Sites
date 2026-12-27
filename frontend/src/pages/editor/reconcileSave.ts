@@ -46,25 +46,29 @@ export const reloadAndReconcile = async (
   appState: Record<string, any>;
 } | null> => {
   if (!isCurrent()) return null;
-  const readScene = async () => {
-    const remote = await api.getDrawing(drawingId, { omitPreview: true });
-    if (!isCurrent()) return null;
-    const storedRemoteFiles =
-      (remote.files as Record<string, any> | undefined) || {};
-    const remoteFiles = filesNeedRehydration(storedRemoteFiles)
-      ? await rehydrateFilesFromUrls(storedRemoteFiles)
-      : storedRemoteFiles;
-    return isCurrent() ? { remote, storedRemoteFiles, remoteFiles } : null;
-  };
-  let scene = await readScene();
-  // Newer saves may have reached the canvas during a slow read.
-  if (scene && scene.remote.version < (refs.currentDrawingVersion.current ?? 0))
-    scene = await readScene();
-  if (!scene) return null;
-  const { remote, storedRemoteFiles, remoteFiles } = scene;
+  const remote = await api.getDrawing(drawingId, { omitPreview: true });
+  if (!isCurrent()) return null;
+  const storedRemoteFiles =
+    (remote.files as Record<string, any> | undefined) || {};
+  const remoteFiles = filesNeedRehydration(storedRemoteFiles)
+    ? await rehydrateFilesFromUrls(storedRemoteFiles)
+    : storedRemoteFiles;
+  if (!isCurrent()) return null;
   const editor = refs.excalidrawAPI.current;
   const liveElements =
     editor?.getSceneElementsIncludingDeleted?.() ?? refs.latestElements.current;
+  // Newer saves reached the canvas during a slow read: it already holds more.
+  if (remote.version < (refs.currentDrawingVersion.current ?? 0)) {
+    return {
+      elements: liveElements,
+      files: {
+        ...localFiles,
+        ...refs.latestFiles.current,
+        ...editor?.getFiles?.(),
+      },
+      appState: editor?.getAppState?.() || {},
+    };
+  }
   const remoteElements = Array.isArray(remote.elements) ? remote.elements : [];
   const liveAppState = editor?.getAppState?.();
   const reconciled = reconcileElements(

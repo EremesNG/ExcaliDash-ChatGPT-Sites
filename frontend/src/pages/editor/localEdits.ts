@@ -16,6 +16,9 @@ export const createLocalEdits = () => {
   const recordSent = (elements: readonly any[]) => {
     for (const element of elements) {
       const revision = reviseElement(element);
+      // Changed here since the peer's copy: returning to it is an edit too.
+      if (!matchesRevision(peerCopies.get(element.id), element))
+        peerCopies.delete(element.id);
       // Only copies that share their metadata can be mistaken for each other.
       const similar = (sent.get(element.id) ?? []).filter(
         ({ version, versionNonce }) =>

@@ -425,20 +425,29 @@ describe("conflict reconciliation", () => {
     vi.mocked(api.getDrawing).mockResolvedValueOnce({ version: 2, elements: [saved], files: {} } as never);
     expect((await reloadAndReconcile(h.refs, "drawing", [original], {}))!.elements).toEqual([saved]);
   });
-  it("reads the scene again when a slow read finishes after newer saves were applied", async () => {
+  it("keeps the canvas when a slow read finishes after newer saves were applied", async () => {
     const at = (x: number) => element("local", 1, { x });
     const h = makeHarness([at(0)]);
     const slow = deferred<any>();
-    vi.mocked(api.getDrawing)
-      .mockReturnValueOnce(slow.promise)
-      .mockResolvedValueOnce({ version: 3, elements: [at(200)], files: {} } as never);
+    vi.mocked(api.getDrawing).mockReturnValueOnce(slow.promise);
     const read = reloadAndReconcile(h.refs, "drawing", [at(0)], {});
     h.setLive([at(200)], false);
-    h.refs.sceneBase.current = createSceneBase(3, [at(200)], appState, {});
+    const newer = createSceneBase(3, [at(200)], appState, {});
+    h.refs.sceneBase.current = newer;
     h.refs.currentDrawingVersion.current = 3;
-    slow.resolve({ version: 2, elements: [at(100)], files: {} });
-    expect((await read)!.elements).toEqual([at(200)]);
+    slow.resolve({ version: 2, elements: [at(100)], files: {}, appState: { viewBackgroundColor: "#ff0000" } });
+    expect(await read).toMatchObject({ elements: [at(200)], appState });
     expect(h.refs.currentDrawingVersion.current).toBe(3);
+    expect(h.refs.sceneBase.current).toBe(newer);
+    expect(h.editor.updateScene).not.toHaveBeenCalled();
+  });
+  it("keeps an unsaved return to a value a peer had set before this tab's last save", () => {
+    const at = (x: number) => element("local", 1, { x });
+    const { localEdits } = makeHarness([at(0)]).refs;
+    localEdits.paintedFromPeer([at(100)]);
+    localEdits.startSave(2, [at(150)])();
+    const base = createSceneBase(3, [at(150)], appState, {});
+    expect(localEdits.isUnsaved(base, at(100), at(150))).toBe(true);
   });
   it("no longer treats an element as its own once it adopts the saved copy", async () => {
     const at = (x: number) => element("local", 1, { x });

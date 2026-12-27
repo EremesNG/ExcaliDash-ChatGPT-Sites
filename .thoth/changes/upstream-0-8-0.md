@@ -14,6 +14,8 @@
 - Browser QA on the local Worker found and fixed: a drawing saved just by opening it (`boundElements: null` turned into `[]`; image status turned from pending to saved), an empty save in a tab that received a peer's new element, and black strokes invisible in dark dashboard thumbnails (already present in `main`).
 - Final review, round 1 (650bbd9): FAIL with three findings, all repaired by root: name or collection sent with a thumbnail created a scene version (S-2); a peer's saved edit with unchanged revision metadata was rejected and later overwritten (S-3); a delta rejected after an account switch fell back to a full save under the new account (S-4). A failed catch-up read is now retried. Accepted caution: closing a tab just after undoing an unsaved change may still add one empty version, as upstream does, because skipping that request could lose the undo while an earlier save is in flight.
 - Final review, round 2 (95549f4): FAIL. The S-2 and S-4 repairs were confirmed; three cases of saved edits with unchanged revision metadata still failed (S-3): a slow read finishing after a newer version, decisions taken on receipt instead of when painting, and an image whose status also changed. Root replaced the receipt-time check instead of patching it: saved copies are kept apart from live frames and resolved when painted, and `localEdits.ts` tells unsaved local edits from content painted from a peer or sent by this tab. A temporary randomized simulation of two tabs (lost answers, slow reads, live frames, undone edits, deltas checked by the Worker's own `applyScenePatch`) failed 23 of 300 runs before and none of 2,200 after; it also exposed and fixed a conflict reload applying an older scene and an unanswered save followed by an undo. With the editor's normal revision bumps, 1,120 runs in which both tabs edit the same elements also converged. Remaining limit: if both tabs change the same element within the same second without any revision bump, one tab may show its own value until the next change.
+- Final review, round 3 (172e795): FAIL with three findings (S-3). The user chose "Corregir y volver a revisar". Comparing with the v0.8.0 source, the first two also exist upstream; the third was in the Sites-only `localEdits.ts`. Repairs: staged saves are dropped as soon as a conflict reload has applied the same or a newer version, and the base only advances through versions above the confirmed one; a conflict read older than the canvas is discarded and the save retries from the canvas; sending a different value ends the peer's claim on an element. The simulation was extended with canvas settings, frames delayed up to 12 s and edits whose live frame is not sent. With normal revision bumps, every run converged when both tabs edit the same elements (300, was 298) and moving shapes lost nothing (400).
+- Accepted limits: (a) if the answer to a save is lost and the user returns a canvas setting to its earlier value before the retry, the setting ends on the value that was saved, equal in both tabs (10 of 600 simulated runs with lost answers, none of 700 without them; upstream always takes the server's setting). (b) Edits that keep version and nonce can still diverge or lose the later value (about 2 to 4% of simulated runs, unchanged by this repair); this corrects the round 2 claim, whose simulation always sent live frames. The pinned editor bumps both in `mutateElement` and `newElementWith`, so ordinary edits do not reach it.
 
 ## Specs
 
@@ -37,7 +39,7 @@ Publishing, hosted migrations or production data changes; follow mode; Socket.IO
 ## Decisions
 
 **Review base tree**: 36a4db074e65e442334a067b9c1cb631b761addc
-**Review candidate**: sha256:40d61498c2185d3745dc12fbdbd9b8e3c3c6d4bf02a16cd81772b43da142dada
+**Review candidate**: sha256:2bb5a40b3540f0cd49555b607dbf0967458b00b53bf3bce3c568d44663728876
 
 - Live canvas settings reverse the user's 2026-11-24 decision for 0.7.0 (peer settings only on reload). The reason for that decision, a poll reapplying the client's own unacknowledged save, no longer applies: upstream's `SceneBase` keeps the last confirmed state for a three-way comparison and the transport ignores the session's own events. The user must be told at delivery.
 - Metadata and thumbnail writes keep the scene version, as upstream does; competing renames are last-writer-wins unless the request sends a `version`.
@@ -119,8 +121,8 @@ PENDING
 - Source: server/api.ts | sha256:1d999d04f3b1b972cb69588735a34942ccc9bc366b728fb200780a68adb16cde
 - Source: server/scene.ts | sha256:318f5d0d1070b381cb28b4172bcfeb7a4122a66d1050c7b3b8eeeae295a5e79d
 - Source: frontend/src/api/sitesSocket.ts | sha256:d4faa788cd0eb5e2f5fb93c2b07985f4219a7bcd4ff1bb825fa1c011d7ad6cd5
-- Source: frontend/src/pages/editor/useEditorPersistence.ts | sha256:eb56d518eef52d6c871650518b86bb903d15df79e224f668244028061669040f
-- Source: frontend/src/pages/editor/useEditorCollaboration.ts | sha256:ae58b4b7093fb700168c35b88331c958d85f2a160687aeca2253506683b5998b
+- Source: frontend/src/pages/editor/useEditorPersistence.ts | sha256:af579554968c8afd49e81eb8541b1322f625e969b235a67dc45c19809969fd65
+- Source: frontend/src/pages/editor/useEditorCollaboration.ts | sha256:d67b7411a5c5b5998159a499a7c1b88af3cb4a82f914554f44dc999903f116f8
 - Source: .thoth/specs/drawing-api/spec.md | sha256:5c24b2a8ae90e708e7dfae3c1a97022ce91e08f1c0019eb4149998150f5fa52f
 - Source: .thoth/specs/editor-integration/spec.md | sha256:eebb1bb9dcd032da408b44599750a3718c2d8b30079145e7e9649368c400af1b
 - Source: .thoth/specs/localization/spec.md | sha256:404be216b3ce25be5cd5ae2a8bab0583a2753de15f43704036d6d4f4eda97d74

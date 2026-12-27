@@ -202,7 +202,11 @@ export const useEditorCollaboration = ({
     socketRef.current = room;
     let queuedDeltas: SceneDelta[] = [];
     let gapTimer: number | null = null;
-    let baseUpdates: ((base: SceneBase | null) => SceneBase | null)[] = [];
+    let baseUpdates: {
+      version: number;
+      update: (base: SceneBase | null) => SceneBase | null;
+    }[] = [];
+    let savedOrder: string[] | null = null;
     // The latest saved copy of each changed element, resolved against the
     // canvas when it is painted.
     const savedElements = new Map<string, any>();
@@ -514,10 +518,9 @@ export const useEditorCollaboration = ({
         applyPersistedAppState();
         currentDrawingVersionRef.current = remoteVersion;
         if (sceneBaseRef) {
-          sceneBaseRef.current = baseUpdates.reduce(
-            (base, update) => update(base),
-            sceneBaseRef.current,
-          );
+          sceneBaseRef.current = baseUpdates
+            .filter(({ version }) => version > current)
+            .reduce((base, { update }) => update(base), sceneBaseRef.current);
         }
         onRemoteVersion?.();
       } else {
@@ -525,14 +528,20 @@ export const useEditorCollaboration = ({
       }
       baseUpdates = [];
     };
+    // A conflict reload may have applied a newer version than what is staged.
+    const dropSupersededSaves = () => {
+      const staged = pendingRemoteVersionRef.current;
+      if (staged === null || staged > (currentDrawingVersionRef?.current ?? -1))
+        return;
+      savedElements.clear();
+      baseUpdates = [];
+      pendingRemoteVersionRef.current = null;
+      pendingRemoteAppStateRef.current = null;
+      if (pendingRemoteElementOrderRef.current === savedOrder)
+        pendingRemoteElementOrderRef.current = null;
+    };
     const takeIncomingElements = (localElements: readonly any[]): any[] => {
       const incoming = new Map<string, any>();
-      // A conflict reload may have applied a newer version since they arrived.
-      if (
-        (currentDrawingVersionRef?.current ?? -1) >=
-        (pendingRemoteVersionRef.current ?? Infinity)
-      )
-        savedElements.clear();
       const localById = new Map(localElements.map((el) => [el.id, el]));
       const localAppState = excalidrawAPI.current.getAppState?.();
       for (const [id, saved] of savedElements) {
@@ -559,6 +568,7 @@ export const useEditorCollaboration = ({
       remoteFlushScheduledRef.current = false;
       remoteFlushRafIdRef.current = null;
       if (cancelled || !excalidrawAPI.current) return;
+      dropSupersededSaves();
       const hasPendingElements =
         pendingRemoteElementsRef.current.size + savedElements.size > 0;
       const hasPendingFiles =
@@ -787,7 +797,7 @@ export const useEditorCollaboration = ({
       if (typeof version !== "number" || !Number.isInteger(version)) return;
       if (version <= knownVersion()) return;
       pendingRemoteVersionRef.current = version;
-      baseUpdates.push(updateBase);
+      baseUpdates.push({ version, update: updateBase });
       if (appState && typeof appState === "object") {
         // Even when empty: omitted settings mean the peer reset them.
         pendingRemoteAppStateRef.current = pickPersistedAppState(appState);
@@ -807,6 +817,7 @@ export const useEditorCollaboration = ({
       },
       files = scene.files,
     ) => {
+      dropSupersededSaves();
       if (typeof scene.version === "number" && Array.isArray(scene.elements)) {
         // A slow read may finish after newer saves were applied.
         if (scene.version <= knownVersion()) return;
@@ -840,7 +851,8 @@ export const useEditorCollaboration = ({
       }
       const next = updateBase(base);
       if (next) {
-        pendingRemoteElementOrderRef.current = [...next.elements.keys()];
+        savedOrder = [...next.elements.keys()];
+        pendingRemoteElementOrderRef.current = savedOrder;
       }
     };
     const clearGapTimer = () => {
@@ -848,6 +860,7 @@ export const useEditorCollaboration = ({
       gapTimer = null;
     };
     const applyQueuedDeltas = () => {
+      dropSupersededSaves();
       queuedDeltas = queuedDeltas
         .filter(({ version }) => version > knownVersion())
         .sort((a, b) => a.baseVersion - b.baseVersion);

@@ -1,4 +1,4 @@
-import { createSceneBase, diffElements, prepareScenePatch } from "../src/pages/editor/sceneBase";
+import { createSceneBase, diffElements, matchesScene, prepareScenePatch } from "../src/pages/editor/sceneBase";
 import { createLocalEdits } from "../src/pages/editor/localEdits";
 import { getElementOrder } from "../src/pages/editor/shared";
 import React, { useLayoutEffect } from "react";
@@ -1052,6 +1052,37 @@ describe("remote collaboration staging", () => {
       await flushFrames();
       expect(h.editor.getSceneElementsIncludingDeleted()).toEqual([at(200)]);
       expect(h.sceneBaseRef.current!.version).toBe(3);
+    });
+    it("drops saves overtaken by a conflict reload when another one arrives before the next frame", async () => {
+      const settings = (viewBackgroundColor: string) => ({ viewBackgroundColor, gridSize: 20, gridModeEnabled: false });
+      const other = element("other", 1);
+      const h = await openAtVersionOne([at(0)]);
+      h.sceneBaseRef.current = createSceneBase(1, [at(0)], settings("#ffffff"), {});
+      h.setAppState(settings("#ffffff"));
+      deliver(1, [at(100)], { appState: settings("#0000ff") });
+      h.setLive([at(200)]);
+      h.setAppState(settings("#ff0000"));
+      h.sceneBaseRef.current = createSceneBase(3, [at(200)], settings("#ff0000"), {});
+      h.currentDrawingVersionRef.current = 3;
+      deliver(3, [other]);
+      await flushFrames();
+      const elements = h.editor.getSceneElementsIncludingDeleted();
+      expect(elements).toEqual([at(200), other]);
+      expect(h.editor.getAppState().viewBackgroundColor).toBe("#ff0000");
+      expect(
+        matchesScene(h.sceneBaseRef.current, { version: 4, elements, appState: settings("#ff0000"), files: {} }),
+      ).toBe(true);
+    });
+    it("keeps the base when a conflict reload applies part of the saves waiting for a frame", async () => {
+      const h = await openAtVersionOne([at(0)]);
+      deliver(1, [at(100)]);
+      deliver(2, [at(200)]);
+      h.setLive([at(100)]);
+      h.sceneBaseRef.current = createSceneBase(2, [at(100)], {}, {});
+      h.currentDrawingVersionRef.current = 2;
+      await flushFrames();
+      expect(h.editor.getSceneElementsIncludingDeleted()).toEqual([at(200)]);
+      expect(h.sceneBaseRef.current?.version).toBe(3);
     });
     it("does not read its own unanswered save over a change undone since", async () => {
       const h = await openAtVersionOne([at(0)]);
