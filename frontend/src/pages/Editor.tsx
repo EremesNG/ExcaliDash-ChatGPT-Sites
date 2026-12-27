@@ -34,6 +34,7 @@ import { useEditorGridStep } from "./editor/useEditorGridStep";
 import { useEditorDefaultElementStyle } from "./editor/useEditorDefaultElementStyle";
 import type { DefaultElementStyle } from "../utils/defaultElementStyle";
 import { freezeScene, useSceneStore } from "./editor/useSceneStore";
+import { createLocalEdits } from "./editor/localEdits";
 import type { SceneBase } from "./editor/sceneBase";
 import { useRestoreDocumentLanguage } from "./editor/useRestoreDocumentLanguage";
 import { useKeyboardLayoutFix } from "./editor/useKeyboardLayoutFix";
@@ -131,6 +132,7 @@ const ExcalidrawEditor: React.FC = () => {
   const draftRecoveredRef = useRef(false);
   const lastPersistedElementsRef = useRef<readonly any[]>([]);
   const [committedScene] = useState(createCommittedScene);
+  const [localEdits] = useState(createLocalEdits);
   const saveQueueRef = useRef<Promise<void>>(Promise.resolve());
   const suspiciousBlankLoadRef = useRef(false);
   const hasSceneChangesSinceLoadRef = useRef(false);
@@ -226,6 +228,7 @@ const ExcalidrawEditor: React.FC = () => {
     onBoardDefaultStyle: setBoardDefaultStyle,
     committedScene,
     sceneBaseRef,
+    localEdits,
     onRemoteVersion: sceneStore?.cacheSceneSoon,
   });
   const { scanNow: scanFileUploads } = useEditorFileUploads({
@@ -267,6 +270,7 @@ const ExcalidrawEditor: React.FC = () => {
   const persistenceRefs = React.useMemo(
     () => ({
       committedScene,
+      localEdits,
       currentDrawingVersion: currentDrawingVersionRef,
       debouncedSave: debouncedSaveRef,
       excalidrawAPI,
@@ -286,7 +290,7 @@ const ExcalidrawEditor: React.FC = () => {
       sceneBase: sceneBaseRef,
       socket: socketRef,
     }),
-    [committedScene, isSyncing, socketRef],
+    [committedScene, localEdits, isSyncing, socketRef],
   );
   const {
     autosaveFailing,
@@ -335,6 +339,7 @@ const ExcalidrawEditor: React.FC = () => {
     hasElementChanged,
     recordElementVersion,
     markSceneChanged,
+    onElementsSent: localEdits.recordSent,
   });
   useLayoutEffect(() => {
     flushBroadcastRef.current = flushBroadcastChanges;
@@ -342,6 +347,7 @@ const ExcalidrawEditor: React.FC = () => {
   const sceneLoaderRefs = React.useMemo(
     () => ({
       committedScene,
+      localEdits,
       elementVersionMap,
       saveQueue: saveQueueRef,
       latestElements: latestElementsRef,
@@ -363,7 +369,7 @@ const ExcalidrawEditor: React.FC = () => {
       isBootstrappingScene,
       hasHydratedInitialScene,
     }),
-    [committedScene, elementVersionMap, isSyncing],
+    [committedScene, localEdits, elementVersionMap, isSyncing],
   );
   const handleLibraryChange = useEditorSceneLoader({
     id,

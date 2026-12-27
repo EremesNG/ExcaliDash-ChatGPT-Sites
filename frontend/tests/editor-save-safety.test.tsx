@@ -6,6 +6,7 @@ import { act, create, type ReactTestRenderer } from "react-test-renderer";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "../src/api";
 import { reloadAndReconcile } from "../src/pages/editor/reconcileSave";
+import { createLocalEdits } from "../src/pages/editor/localEdits";
 import { createSceneBase } from "../src/pages/editor/sceneBase";
 import { useEditorPersistence } from "../src/pages/editor/useEditorPersistence";
 import { useEditorSceneLoader } from "../src/pages/editor/useEditorSceneLoader";
@@ -72,6 +73,7 @@ const makeHarness = (initial = [element("local")]) => {
     }),
   };
   const refs = {
+    localEdits: createLocalEdits(),
     sceneBase: ref(createSceneBase(1, initial, appState, {})),
     currentDrawingVersion: ref<number | null>(1),
     debouncedSave: ref(null),
@@ -153,6 +155,7 @@ const mount = async (Harness: React.ComponentType) => {
 const stubCollaborationGlobals = () => {
   vi.stubGlobal("window", Object.assign(new EventTarget(), {
     location: { origin: "http://localhost" },
+    setTimeout, clearTimeout,
   }));
   vi.stubGlobal("document", new EventTarget());
   vi.stubGlobal("requestAnimationFrame", (run: FrameRequestCallback) =>
@@ -174,6 +177,7 @@ function CollaborationSession({ h }: { h: ReturnType<typeof makeHarness> }) {
     currentDrawingVersionRef: h.refs.currentDrawingVersion,
     latestAppStateRef: h.refs.latestAppState,
     sceneBaseRef: h.refs.sceneBase,
+    localEdits: h.refs.localEdits,
   });
   React.useLayoutEffect(() => {
     h.attachSocket(socketRef.current);
@@ -421,6 +425,45 @@ describe("conflict reconciliation", () => {
     vi.mocked(api.getDrawing).mockResolvedValueOnce({ version: 2, elements: [saved], files: {} } as never);
     expect((await reloadAndReconcile(h.refs, "drawing", [original], {}))!.elements).toEqual([saved]);
   });
+  it("reads the scene again when a slow read finishes after newer saves were applied", async () => {
+    const at = (x: number) => element("local", 1, { x });
+    const h = makeHarness([at(0)]);
+    const slow = deferred<any>();
+    vi.mocked(api.getDrawing)
+      .mockReturnValueOnce(slow.promise)
+      .mockResolvedValueOnce({ version: 3, elements: [at(200)], files: {} } as never);
+    const read = reloadAndReconcile(h.refs, "drawing", [at(0)], {});
+    h.setLive([at(200)], false);
+    h.refs.sceneBase.current = createSceneBase(3, [at(200)], appState, {});
+    h.refs.currentDrawingVersion.current = 3;
+    slow.resolve({ version: 2, elements: [at(100)], files: {} });
+    expect((await read)!.elements).toEqual([at(200)]);
+    expect(h.refs.currentDrawingVersion.current).toBe(3);
+  });
+  it("no longer treats an element as its own once it adopts the saved copy", async () => {
+    const at = (x: number) => element("local", 1, { x });
+    const h = makeHarness([at(0)]);
+    h.refs.localEdits.recordSent([at(50)]);
+    vi.mocked(api.getDrawing).mockResolvedValueOnce({ version: 2, elements: [at(100)], files: {} } as never);
+    await reloadAndReconcile(h.refs, "drawing", [at(0)], {});
+    expect(h.refs.localEdits.isUnsaved(h.refs.sceneBase.current, at(100), at(50))).toBe(false);
+  });
+  it("keeps a change undone after a save that was committed without an answer", async () => {
+    stubCollaborationGlobals();
+    const at = (x: number) => element("local", 1, { x });
+    const h = makeHarness([at(0)]);
+    await act(async () => {
+      renderer = create(<h.Harness />);
+    });
+    vi.mocked(api.saveDrawing).mockRejectedValueOnce({ request: {} });
+    const save = () =>
+      act(async () => h.persistence.enqueueSceneSave("drawing", h.editor.getSceneElementsIncludingDeleted(), appState));
+    h.setLive([at(50)]);
+    await save();
+    h.setLive([at(0)]);
+    vi.mocked(api.getDrawing).mockResolvedValueOnce({ version: 2, elements: [at(50)], files: {} } as never);
+    expect((await reloadAndReconcile(h.refs, "drawing", [at(0)], {}))!.elements).toEqual([at(0)]);
+  });
   it("preserves live geometry changed during an HTTP read even when revision metadata is unchanged", async () => {
     const original = element("local", 1, { x: 0 });
     const h = makeHarness([original]);
@@ -449,6 +492,27 @@ describe("conflict reconciliation", () => {
   });
 });
 describe("serialized saves", () => {
+  it("asks the server when a change is undone after an unanswered save", async () => {
+    stubCollaborationGlobals();
+    vi.mocked(api.isScenePatchSupported).mockReturnValue(true);
+    vi.mocked(api.classifyScenePatchError).mockReturnValue(null);
+    vi.mocked(api.patchDrawingScene)
+      .mockRejectedValueOnce({ request: {} })
+      .mockResolvedValue({ version: 2 } as never);
+    const h = makeHarness([element("local"), element("other")]);
+    await act(async () => {
+      renderer = create(<h.Harness />);
+    });
+    const save = () =>
+      act(async () => h.persistence.enqueueSceneSave("drawing", h.editor.getSceneElementsIncludingDeleted(), appState));
+    h.setLive([element("local", 1, { x: 50 }), element("other")]);
+    await save();
+    h.setLive([element("local"), element("other")]);
+    await save();
+    expect(vi.mocked(api.patchDrawingScene).mock.calls.map(([, { baseVersion, upserts }]) => [baseVersion, upserts.length]))
+      .toEqual([[1, 1], [1, 0]]);
+    vi.mocked(api.isScenePatchSupported).mockReturnValue(false);
+  });
   it.each([
     ["never falls back to a full save after the account changed", true, 0],
     ["finishes a rejected delta with a full save after leaving the editor", false, 1],

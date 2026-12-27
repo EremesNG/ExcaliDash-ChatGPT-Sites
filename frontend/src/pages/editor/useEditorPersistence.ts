@@ -19,11 +19,13 @@ import { getAuthSessionGeneration } from "../../utils/authSession";
 import { reloadAndReconcile } from "./reconcileSave";
 import {
   createSceneBase,
+  diffElements,
   isEmptyPatch,
   prepareScenePatch,
   toStoredFiles,
   type SceneBase,
 } from "./sceneBase";
+import type { LocalEdits } from "./localEdits";
 import type { SceneStore } from "./useSceneStore";
 import {
   classifyUploadError,
@@ -111,6 +113,7 @@ type PersistenceRefs = {
   saveQueue: MutableRefObject<Promise<void>>;
   suspiciousBlankLoad: MutableRefObject<boolean>;
   uploadedRefs: MutableRefObject<UploadedFileRefs>;
+  localEdits?: LocalEdits;
   sceneBase?: MutableRefObject<SceneBase | null>;
   // Lets the server leave this editor out of its own persisted broadcast.
   socket?: MutableRefObject<{ id?: string } | null>;
@@ -203,14 +206,27 @@ export const useEditorPersistence = ({
       base && base.version === baseVersion && api.isScenePatchSupported()
         ? prepareScenePatch(drawingId, base, elements, appState, files)
         : null;
-    // An image is saved as pending and turns saved once its bytes load, so
-    // opening it asks for a save with nothing to send: do not add a version.
-    if (prepared && isEmptyPatch(prepared.patch)) {
+    // Loading an image's bytes changes its status and asks for a save with
+    // nothing to send: do not add a version. After an unanswered save the server
+    // may hold a change undone since, so ask it.
+    if (
+      prepared &&
+      isEmptyPatch(prepared.patch) &&
+      !refs.localEdits?.hasUnanswered(prepared.patch.baseVersion)
+    ) {
       return {
         result: { version: prepared.patch.baseVersion },
         commit: prepared.commit,
       };
     }
+    const onAnswered =
+      base &&
+      refs.localEdits?.startSave(
+        base.version,
+        prepared?.patch.upserts ??
+          diffElements(base, elements)?.upserts ??
+          elements,
+      );
     let patchUnsupported = false;
     if (prepared) {
       try {
@@ -219,6 +235,7 @@ export const useEditorPersistence = ({
           prepared.patch,
           ...options,
         );
+        onAnswered?.();
         return { result, commit: prepared.commit };
       } catch (err) {
         const failure = api.classifyScenePatchError(err);
@@ -245,6 +262,7 @@ export const useEditorPersistence = ({
         })
       : null;
     const result = await request;
+    onAnswered?.();
     if (patchUnsupported) api.disableScenePatch();
     return {
       result,

@@ -38,11 +38,11 @@ import { mergeRemoteAppState } from "./appStateReconciliation";
 import { createRoomSocket, type RoomSocket } from "./roomSocket";
 import {
   createSceneBase,
-  isConfirmedElement,
   prepareRemoteDelta,
   type SceneBase,
   type SceneDelta,
 } from "./sceneBase";
+import type { LocalEdits } from "./localEdits";
 import { classifyUploadError, getUploadRetryDelayMs } from "./uploadRetryPolicy";
 
 type SceneBounds = [number, number, number, number];
@@ -76,6 +76,7 @@ type UseEditorCollaborationInput = {
   onBoardDefaultStyle?: (style: DefaultElementStyle | null) => void;
   committedScene?: CommittedScene;
   sceneBaseRef?: MutableRefObject<SceneBase | null>;
+  localEdits: LocalEdits;
   onRemoteVersion?: () => void;
 };
 
@@ -155,6 +156,7 @@ export const useEditorCollaboration = ({
   onBoardDefaultStyle,
   committedScene,
   sceneBaseRef,
+  localEdits,
   onRemoteVersion,
 }: UseEditorCollaborationInput) => {
   const [socketMe, setSocketMe] = useState<UserIdentity>(me);
@@ -201,8 +203,9 @@ export const useEditorCollaboration = ({
     let queuedDeltas: SceneDelta[] = [];
     let gapTimer: number | null = null;
     let baseUpdates: ((base: SceneBase | null) => SceneBase | null)[] = [];
-    // The saved scene on the canvas while its images still hold back the version.
-    let paintedBase: SceneBase | null = null;
+    // The latest saved copy of each changed element, resolved against the
+    // canvas when it is painted.
+    const savedElements = new Map<string, any>();
     if (import.meta.env.DEV) {
       (window as any).__EXCALIDASH_SOCKET_STATUS__ = {
         connected: socket.connected,
@@ -494,17 +497,8 @@ export const useEditorCollaboration = ({
         };
       }
     };
-    const projectBase = () =>
-      baseUpdates.reduce(
-        (base, update) => update(base),
-        sceneBaseRef?.current ?? null,
-      );
     const advanceVersion = () => {
-      if (pendingFileFetches > 0) {
-        paintedBase = projectBase();
-        return;
-      }
-      paintedBase = null;
+      if (pendingFileFetches > 0) return;
       const remoteVersion = pendingRemoteVersionRef.current;
       if (remoteVersion === null) {
         applyPersistedAppState();
@@ -519,18 +513,54 @@ export const useEditorCollaboration = ({
       ) {
         applyPersistedAppState();
         currentDrawingVersionRef.current = remoteVersion;
-        if (sceneBaseRef) sceneBaseRef.current = projectBase();
+        if (sceneBaseRef) {
+          sceneBaseRef.current = baseUpdates.reduce(
+            (base, update) => update(base),
+            sceneBaseRef.current,
+          );
+        }
         onRemoteVersion?.();
       } else {
         pendingRemoteAppStateRef.current = null;
       }
       baseUpdates = [];
     };
+    const takeIncomingElements = (localElements: readonly any[]): any[] => {
+      const incoming = new Map<string, any>();
+      // A conflict reload may have applied a newer version since they arrived.
+      if (
+        (currentDrawingVersionRef?.current ?? -1) >=
+        (pendingRemoteVersionRef.current ?? Infinity)
+      )
+        savedElements.clear();
+      const localById = new Map(localElements.map((el) => [el.id, el]));
+      const localAppState = excalidrawAPI.current.getAppState?.();
+      for (const [id, saved] of savedElements) {
+        const live = localById.get(id);
+        const [next] = live
+          ? reconcileElements([live], [saved], localAppState, (local) =>
+              localEdits.isUnsaved(sceneBaseRef?.current, local, saved),
+            )
+          : [saved];
+        if (next === saved) incoming.set(id, saved);
+      }
+      savedElements.clear();
+      for (const [id, packet] of pendingRemoteElementsRef.current) {
+        const saved = incoming.get(id);
+        incoming.set(
+          id,
+          saved ? reconcileElements([saved], [packet])[0] : packet,
+        );
+      }
+      pendingRemoteElementsRef.current.clear();
+      return [...incoming.values()];
+    };
     const flushRemoteUpdates = () => {
       remoteFlushScheduledRef.current = false;
       remoteFlushRafIdRef.current = null;
       if (cancelled || !excalidrawAPI.current) return;
-      const hasPendingElements = pendingRemoteElementsRef.current.size > 0;
+      const hasPendingElements =
+        pendingRemoteElementsRef.current.size + savedElements.size > 0;
       const hasPendingFiles =
         Object.keys(pendingRemoteFilesRef.current || {}).length > 0;
       const pendingOrderRaw = pendingRemoteElementOrderRef.current;
@@ -548,16 +578,13 @@ export const useEditorCollaboration = ({
       }
       isSyncing.current = true;
       try {
-        const pendingElements = Array.from(
-          pendingRemoteElementsRef.current.values(),
-        );
-        pendingRemoteElementsRef.current.clear();
         const incomingFiles = pendingRemoteFilesRef.current || {};
         pendingRemoteFilesRef.current = {};
         const elementOrder = hasPendingOrder ? pendingOrderRaw : null;
         pendingRemoteElementOrderRef.current = null;
         const localElements =
           excalidrawAPI.current.getSceneElementsIncludingDeleted();
+        const pendingElements = takeIncomingElements(localElements);
         // Without a local reorder still to send, the merged order is the synced
         // one: a peer's new element must not look like a local change.
         const isOrderSynced = matchesOrder(
@@ -592,10 +619,12 @@ export const useEditorCollaboration = ({
                 mergedById.has(id),
               ) ?? null;
           }
-          pendingElements.forEach((el: any) => {
-            // Do not acknowledge rejected stale packets or unsent local edits.
-            if (mergedById.get(el.id) === el) recordElementVersion(el);
-          });
+          // Do not acknowledge rejected stale packets or unsent local edits.
+          const painted = pendingElements.filter(
+            (el) => mergedById.get(el.id) === el,
+          );
+          painted.forEach((el) => recordElementVersion(el));
+          localEdits.paintedFromPeer(painted);
           if (sceneUpdate) excalidrawAPI.current.updateScene(sceneUpdate);
           latestElementsRef.current = mergedElements;
         } else if (sceneUpdate) {
@@ -619,7 +648,8 @@ export const useEditorCollaboration = ({
         isSyncing.current = false;
       }
       advanceVersion();
-      const moreElements = pendingRemoteElementsRef.current.size > 0;
+      const moreElements =
+        pendingRemoteElementsRef.current.size + savedElements.size > 0;
       const moreFiles =
         Object.keys(pendingRemoteFilesRef.current || {}).length > 0;
       const moreOrder = hasNonEmptyArray(pendingRemoteElementOrderRef.current);
@@ -647,24 +677,14 @@ export const useEditorCollaboration = ({
             ).map((el: any) => [el.id, el]),
           )
         : null;
-      const stagedBase = fromSnapshot ? projectBase() : null;
-      const isUnsavedLive = (live: any, saved: any) =>
-        !isConfirmedElement(sceneBaseRef?.current, live, saved) &&
-        !isConfirmedElement(paintedBase, live, saved);
-      const isUnsavedPacket = (packet: any, saved: any) =>
-        !isConfirmedElement(stagedBase, packet, saved);
       for (const el of dropInvalidOrderKeys(elements)) {
         const id = el?.id;
         if (typeof id !== "string" || id.length === 0) continue;
         const live = liveById?.get(id);
         if (
           live &&
-          reconcileElements(
-            [live],
-            [el],
-            editor?.getAppState?.(),
-            isUnsavedLive,
-          )[0] !== el
+          reconcileElements([live], [el], editor?.getAppState?.(), true)[0] !==
+            el
         ) {
           continue;
         }
@@ -672,14 +692,21 @@ export const useEditorCollaboration = ({
         // A live packet may still be queued for this frame. Give it the same
         // protection from an older HTTP snapshot as an already-painted edit.
         const [next] = previous
-          ? reconcileElements(
-              [previous],
-              [el],
-              undefined,
-              fromSnapshot && isUnsavedPacket,
-            )
+          ? reconcileElements([previous], [el], undefined, fromSnapshot)
           : [el];
         pendingRemoteElementsRef.current.set(id, next);
+      }
+    };
+    const stageSavedElements = (elements: readonly any[]) => {
+      for (const el of dropInvalidOrderKeys(elements)) {
+        const id = el?.id;
+        if (typeof id !== "string" || id.length === 0) continue;
+        savedElements.set(id, el);
+        // A packet received before this save is older, unless its revision says
+        // otherwise. If it was newer, its own save follows.
+        const packet = pendingRemoteElementsRef.current.get(id);
+        if (packet && reconcileElements([packet], [el])[0] === el)
+          pendingRemoteElementsRef.current.delete(id);
       }
     };
     const stageCommittedScene = (version: unknown, elements: unknown) => {
@@ -771,12 +798,24 @@ export const useEditorCollaboration = ({
         );
       }
     };
-    const stageScene = (scene: {
-      version?: unknown;
-      elements: unknown;
-      appState?: unknown;
-      files?: Record<string, any> | null;
-    }) => {
+    const stageScene = (
+      scene: {
+        version?: unknown;
+        elements: unknown;
+        appState?: unknown;
+        files?: Record<string, any> | null;
+      },
+      files = scene.files,
+    ) => {
+      if (typeof scene.version === "number" && Array.isArray(scene.elements)) {
+        // A slow read may finish after newer saves were applied.
+        if (scene.version <= knownVersion()) return;
+        savedElements.clear();
+        stageSavedElements(scene.elements);
+      } else {
+        stageElements(scene.elements, true);
+      }
+      stageFiles(files, true);
       const base =
         typeof scene.version === "number" && Array.isArray(scene.elements)
           ? createSceneBase(
@@ -816,10 +855,11 @@ export const useEditorCollaboration = ({
         const delta = queuedDeltas.shift()!;
         for (const id of delta.removedIds) {
           pendingRemoteElementsRef.current.delete(id);
+          savedElements.delete(id);
         }
         const updateBase = prepareRemoteDelta(delta);
         if (delta.moves) stageOrder(updateBase);
-        stageElements(delta.upserts, true);
+        stageSavedElements(delta.upserts);
         if (
           committedScene?.commitChanges(
             delta.version,
@@ -867,10 +907,11 @@ export const useEditorCollaboration = ({
         version?: number;
         appState?: Record<string, unknown>;
       }) => {
-        stageElements(elements, persisted === true);
-        stageFiles(files, persisted === true);
         if (persisted === true) {
           stageScene({ version, elements, appState, files });
+        } else {
+          stageElements(elements);
+          stageFiles(files);
         }
         if (
           !persisted &&
@@ -893,7 +934,6 @@ export const useEditorCollaboration = ({
         if (remote.accessLevel === "view") {
           onReadOnly?.();
         }
-        stageElements(remote.elements, true);
         // Socket packets received during the read already have newer file
         // receipts. A delayed HTTP snapshot must not replace their bytes.
         const remoteFiles = Object.fromEntries(
@@ -901,8 +941,7 @@ export const useEditorCollaboration = ({
             ([id]) => fileReceipts.get(id) === receiptsBeforeRead.get(id),
           ),
         );
-        stageFiles(remoteFiles, true);
-        stageScene(remote);
+        stageScene(remote, remoteFiles);
         scheduleRemoteFlush();
         applyQueuedDeltas();
       } catch (error) {
@@ -1037,6 +1076,7 @@ export const useEditorCollaboration = ({
     onBoardDefaultStyle,
     committedScene,
     sceneBaseRef,
+    localEdits,
     onRemoteVersion,
   ]);
 

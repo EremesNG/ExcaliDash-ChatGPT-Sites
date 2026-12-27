@@ -1,4 +1,5 @@
-import { createSceneBase, prepareScenePatch } from "../src/pages/editor/sceneBase";
+import { createSceneBase, diffElements, prepareScenePatch } from "../src/pages/editor/sceneBase";
+import { createLocalEdits } from "../src/pages/editor/localEdits";
 import { getElementOrder } from "../src/pages/editor/shared";
 import React, { useLayoutEffect } from "react";
 import { act, create, type ReactTestRenderer } from "react-test-renderer";
@@ -170,6 +171,7 @@ const makeHarness = () => {
     excalidrawAPI: ref(editor),
     recordElementVersion: vi.fn(),
     onAccessDenied: vi.fn(),
+    localEdits: createLocalEdits(),
   };
   function Harness({ drawingId = "drawing" }: { drawingId?: string }) {
     useEditorCollaboration({ ...input, drawingId });
@@ -963,22 +965,127 @@ describe("remote collaboration staging", () => {
       await flushFrames();
       expect(h.refs.latestElementsRef.current).toEqual([at(200)]);
     });
-    it("keeps an unsaved local change over the peer's delta", async () => {
-      const h = await openAtVersionOne([at(0)], [at(50)]);
+    it("ends on the last saved copy when a change is undone before one frame", async () => {
+      const h = await openAtVersionOne([at(0)]);
+      deliver(1, [at(100)]);
+      deliver(2, [at(0)]);
+      await flushFrames();
+      expect(h.editor.getSceneElementsIncludingDeleted()).toEqual([at(0)]);
+      expect(h.currentDrawingVersionRef.current).toBe(3);
+    });
+    it.each([["before", "after"], ["after", "before"]])(
+      "keeps an unsaved local change made %s the peer's delta arrives (not %s)",
+      async (moment) => {
+        const h = await openAtVersionOne([at(0)]);
+        if (moment === "before") h.setLive([at(50)]);
+        deliver(1, [at(100)]);
+        if (moment === "after") h.setLive([at(50)]);
+        await flushFrames();
+        expect(h.editor.getSceneElementsIncludingDeleted()).toEqual([at(50)]);
+        // The next save still sends it.
+        expect(diffElements(h.sceneBaseRef.current!, [at(50)])!.upserts).toEqual([at(50)]);
+      },
+    );
+    it("replaces a peer's older live frame, painted or not, with what the peer saved", async () => {
+      const h = await openAtVersionOne([at(0)]);
+      const frame = (x: number) =>
+        sockets[0].handlers.get("element-update")({ elements: [at(x)] });
+      frame(60);
+      await flushFrames();
+      expect(h.editor.getSceneElementsIncludingDeleted()).toEqual([at(60)]);
       deliver(1, [at(100)]);
       await flushFrames();
-      expect(h.editor.getSceneElementsIncludingDeleted()).toEqual([at(50)]);
-    });
-    it("applies a peer's image edit although this tab has already loaded the image", async () => {
-      const image = { type: "image", fileId: "photo" };
-      const h = await openAtVersionOne(
-        [at(0, { ...image, status: "pending" })],
-        [at(0, { ...image, status: "saved" })],
-      );
-      deliver(1, [at(100, { ...image, status: "pending" })]);
+      expect(h.editor.getSceneElementsIncludingDeleted()).toEqual([at(100)]);
+      frame(120);
+      deliver(2, [at(200)]);
       await flushFrames();
-      expect(h.refs.latestElementsRef.current).toMatchObject([{ x: 100 }]);
+      expect(h.editor.getSceneElementsIncludingDeleted()).toEqual([at(200)]);
+      deliver(3, [at(210)]);
+      frame(220);
+      await flushFrames();
+      expect(h.editor.getSceneElementsIncludingDeleted()).toEqual([at(220)]);
     });
+    it("ignores a slow catch-up read that finishes after a newer version was applied", async () => {
+      const h = await openAtVersionOne([at(0)]);
+      const read = deferred<any>();
+      vi.mocked(api.getDrawing).mockReturnValueOnce(read.promise);
+      await act(async () => sockets[0].ack({ user: me, version: 2 }));
+      sockets[0].handlers.get("element-update")({
+        persisted: true, version: 3, elements: [at(200)], files: {}, appState: {},
+      });
+      await flushFrames();
+      await act(async () => read.resolve({
+        version: 2, elements: [at(100)], appState: {},
+        files: { photo: { id: "photo", dataURL: "data:image/png;base64,old" } },
+      }));
+      await flushFrames();
+      expect(h.editor.getSceneElementsIncludingDeleted()).toEqual([at(200)]);
+      expect(h.refs.latestFilesRef.current).toEqual({});
+      expect(h.currentDrawingVersionRef.current).toBe(3);
+    });
+    it("keeps an undone change when a peer saves the live frame that showed it", async () => {
+      const h = await openAtVersionOne([at(0)]);
+      h.input.localEdits.recordSent([at(50)]);
+      h.input.localEdits.recordSent([at(0)]);
+      deliver(1, [at(50)]);
+      await flushFrames();
+      expect(h.editor.getSceneElementsIncludingDeleted()).toEqual([at(0)]);
+    });
+    it("accepts a peer's change back to a value this tab saved earlier", async () => {
+      const h = await openAtVersionOne([at(0)]);
+      h.input.localEdits.startSave(1, [at(50)])();
+      h.setLive([at(50)]);
+      h.sceneBaseRef.current = createSceneBase(2, [at(50)], {}, {});
+      h.currentDrawingVersionRef.current = 2;
+      for (const [base, x] of [[2, 70], [3, 50]]) {
+        deliver(base, [at(x)]);
+        await flushFrames();
+        expect(h.editor.getSceneElementsIncludingDeleted()).toEqual([at(x)]);
+      }
+    });
+    it("drops a delta overtaken by a conflict reload before it is painted", async () => {
+      const h = await openAtVersionOne([at(0)]);
+      deliver(1, [at(100)]);
+      h.setLive([at(200)]);
+      h.sceneBaseRef.current = createSceneBase(3, [at(200)], {}, {});
+      h.currentDrawingVersionRef.current = 3;
+      await flushFrames();
+      expect(h.editor.getSceneElementsIncludingDeleted()).toEqual([at(200)]);
+      expect(h.sceneBaseRef.current!.version).toBe(3);
+    });
+    it("does not read its own unanswered save over a change undone since", async () => {
+      const h = await openAtVersionOne([at(0)]);
+      h.input.localEdits.startSave(1, [at(50)]);
+      vi.mocked(api.getDrawing).mockResolvedValueOnce(
+        { version: 2, elements: [at(50)], files: {}, appState: {} } as never,
+      );
+      await act(async () => sockets[0].ack({ user: me, version: 2 }));
+      await flushFrames();
+      expect(h.editor.getSceneElementsIncludingDeleted()).toEqual([at(0)]);
+      expect(diffElements(h.sceneBaseRef.current!, [at(0)])!.upserts).toEqual([at(0)]);
+    });
+    it("keeps a loaded image on the canvas when the saved copy only differs in its status", async () => {
+      const image = { type: "image", fileId: "photo" };
+      const loaded = at(0, { ...image, status: "saved" });
+      const h = await openAtVersionOne([at(0, { ...image, status: "pending" })], [loaded]);
+      deliver(1, [at(0, { ...image, status: "pending" })]);
+      await flushFrames();
+      expect(h.editor.getSceneElementsIncludingDeleted()).toEqual([loaded]);
+      expect(h.currentDrawingVersionRef.current).toBe(2);
+    });
+    it.each(["pending", "saved"])(
+      "applies a peer's image edit sent as %s although this tab has already loaded the image",
+      async (status) => {
+        const image = { type: "image", fileId: "photo" };
+        const h = await openAtVersionOne(
+          [at(0, { ...image, status: "pending" })],
+          [at(0, { ...image, status: "saved" })],
+        );
+        deliver(1, [at(100, { ...image, status })]);
+        await flushFrames();
+        expect(h.refs.latestElementsRef.current).toMatchObject([{ x: 100 }]);
+      },
+    );
     it("applies them from a catch-up read, which is retried after a network failure", async () => {
       const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
       const h = await openAtVersionOne([at(0)]);

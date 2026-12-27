@@ -37,12 +37,16 @@ export type SceneDelta = SceneChanges & {
 
 const MAX_PATCH_RATIO = 0.5;
 
-const reviseElement = (element: any): ElementRevision => ({
+// An image's status depends on the bytes this tab has loaded: it is not an edit.
+const withoutImageStatus = (element: any) =>
+  element.type === "image" ? { ...element, status: undefined } : element;
+
+export const reviseElement = (element: any): ElementRevision => ({
   version: element.version ?? 0,
   versionNonce: element.versionNonce ?? 0,
   updated: Number(element.updated) || 0,
   index: element.index ?? null,
-  content: snapshotElementContent(element),
+  content: snapshotElementContent(withoutImageStatus(element)),
 });
 
 export const matchesRevision = (
@@ -54,22 +58,7 @@ export const matchesRevision = (
   revision.versionNonce === (element.versionNonce ?? 0) &&
   revision.updated === (Number(element.updated) || 0) &&
   revision.index === (element.index ?? null) &&
-  matchesElementContent(revision.content, element);
-
-/**
- * Whether an element holds no unsaved change, so a newer saved copy replaces it
- * even when both share their revision metadata. An image's status depends on
- * the bytes this tab has loaded and is not an edit.
- */
-export const isConfirmedElement = (
-  base: SceneBase | null | undefined,
-  element: any,
-  saved: any,
-): boolean =>
-  matchesRevision(
-    base?.elements.get(element.id),
-    element.type === "image" ? { ...element, status: saved.status } : element,
-  );
+  matchesElementContent(revision.content, withoutImageStatus(element));
 
 const serializeAppState = (appState: unknown): string =>
   JSON.stringify(

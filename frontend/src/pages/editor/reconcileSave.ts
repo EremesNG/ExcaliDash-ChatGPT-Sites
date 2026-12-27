@@ -7,11 +7,8 @@ import {
   type CommittedScene,
 } from "../../utils/sync";
 import { mergeRemoteAppState } from "./appStateReconciliation";
-import {
-  createSceneBase,
-  isConfirmedElement,
-  type SceneBase,
-} from "./sceneBase";
+import type { LocalEdits } from "./localEdits";
+import { createSceneBase, type SceneBase } from "./sceneBase";
 import {
   filesNeedRehydration,
   rehydrateFilesFromUrls,
@@ -26,6 +23,7 @@ type ReconcileRefs = {
   latestElements: MutableRefObject<readonly any[]>;
   latestFiles: MutableRefObject<any>;
   lastSyncedFiles: MutableRefObject<Record<string, any>>;
+  localEdits?: LocalEdits;
   sceneBase?: MutableRefObject<SceneBase | null>;
 };
 
@@ -48,14 +46,22 @@ export const reloadAndReconcile = async (
   appState: Record<string, any>;
 } | null> => {
   if (!isCurrent()) return null;
-  const remote = await api.getDrawing(drawingId, { omitPreview: true });
-  if (!isCurrent()) return null;
-  const storedRemoteFiles =
-    (remote.files as Record<string, any> | undefined) || {};
-  const remoteFiles = filesNeedRehydration(storedRemoteFiles)
-    ? await rehydrateFilesFromUrls(storedRemoteFiles)
-    : storedRemoteFiles;
-  if (!isCurrent()) return null;
+  const readScene = async () => {
+    const remote = await api.getDrawing(drawingId, { omitPreview: true });
+    if (!isCurrent()) return null;
+    const storedRemoteFiles =
+      (remote.files as Record<string, any> | undefined) || {};
+    const remoteFiles = filesNeedRehydration(storedRemoteFiles)
+      ? await rehydrateFilesFromUrls(storedRemoteFiles)
+      : storedRemoteFiles;
+    return isCurrent() ? { remote, storedRemoteFiles, remoteFiles } : null;
+  };
+  let scene = await readScene();
+  // Newer saves may have reached the canvas during a slow read.
+  if (scene && scene.remote.version < (refs.currentDrawingVersion.current ?? 0))
+    scene = await readScene();
+  if (!scene) return null;
+  const { remote, storedRemoteFiles, remoteFiles } = scene;
   const editor = refs.excalidrawAPI.current;
   const liveElements =
     editor?.getSceneElementsIncludingDeleted?.() ?? refs.latestElements.current;
@@ -66,7 +72,8 @@ export const reloadAndReconcile = async (
     remoteElements,
     liveAppState,
     (local, saved) =>
-      !isConfirmedElement(refs.sceneBase?.current, local, saved),
+      refs.localEdits?.isUnsaved(refs.sceneBase?.current, local, saved) ??
+      true,
   );
   refs.committedScene?.commit(
     remote.version,
@@ -75,6 +82,10 @@ export const reloadAndReconcile = async (
   const keptElements =
     refs.committedScene?.withoutRemoved(reconciled, liveAppState) ?? reconciled;
   const mergedElements = sortByOrderKey(keptElements) ?? keptElements;
+  const savedCopies = new Set(remoteElements);
+  refs.localEdits?.paintedFromPeer(
+    mergedElements.filter((element) => savedCopies.has(element)),
+  );
   const mergedFiles = {
     ...remoteFiles,
     ...localFiles,

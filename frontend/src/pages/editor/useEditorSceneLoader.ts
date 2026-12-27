@@ -16,6 +16,7 @@ import {
   hasRenderableElements,
 } from "./shared";
 import { rebaseLibrary, resetLibrarySync } from "./librarySync";
+import type { LocalEdits } from "./localEdits";
 import { createSceneBase, matchesScene, type SceneBase } from "./sceneBase";
 import type { SceneStore } from "./useSceneStore";
 import { classifyUploadError, getUploadBackoffMs } from "./uploadRetryPolicy";
@@ -48,6 +49,7 @@ type SceneLoaderParams = {
     lastSyncedElementOrder: MutableRefObject<readonly string[] | null>;
     lastPersistedFiles: MutableRefObject<Record<string, any>>;
     currentDrawingVersion: MutableRefObject<number | null>;
+    localEdits?: LocalEdits;
     sceneBase?: MutableRefObject<SceneBase | null>;
     lastPersistedElements: MutableRefObject<readonly any[]>;
     suspiciousBlankLoad: MutableRefObject<boolean>;
@@ -177,6 +179,7 @@ export const useEditorSceneLoader = ({
     if (refs.sceneBase) refs.sceneBase.current = null;
     refs.lastPersistedElements.current = [];
     refs.committedScene?.reset(null, []);
+    refs.localEdits?.reset();
     refs.suspiciousBlankLoad.current = false;
     refs.hasSceneChangesSinceLoad.current = false;
     refs.savedSceneRevision.current = refs.localSceneRevision.current;
