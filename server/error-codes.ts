@@ -20,6 +20,8 @@ export const API_ERROR_CODES = {
   'Invalid elements': 'INVALID_ELEMENTS',
   'Invalid appState': 'INVALID_APP_STATE',
   'VERSION_CONFLICT': 'VERSION_CONFLICT',
+  'Invalid scene changes': 'INVALID_SCENE_CHANGES',
+  'DELTA_MISMATCH': 'DELTA_MISMATCH',
   'Authentication is managed by ChatGPT Sites': 'AUTH_MANAGED_BY_SITES',
   'Method not allowed': 'METHOD_NOT_ALLOWED',
   'Invalid library': 'INVALID_LIBRARY',

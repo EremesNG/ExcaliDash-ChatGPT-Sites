@@ -1,7 +1,7 @@
 # Adaptación y verificación
 
-Base actual: ZimengXiong/ExcaliDash 0.7.0, commit `b692be20aea76519c19e9874d95163887066f036`. Adaptación inicial realizada sobre 0.6.6.
-El [inventario del tag](upstream-inventory.json) registra los 574 archivos originales. Las [notas de 0.7.0](upstream-release-0.7.0.md) distinguen los cambios adaptados a Sites de los que se conservan solo como referencia.
+Base actual: ZimengXiong/ExcaliDash 0.8.0, commit `24a6137f57e8cfa67abf8054e2bb8bd44eb176d9`. Adaptación inicial realizada sobre 0.6.6.
+El [inventario del tag](upstream-inventory.json) registra los 676 archivos originales. Las [notas de 0.8.0](upstream-release-0.8.0.md) distinguen los cambios adaptados a Sites de los que se conservan solo como referencia.
 En la adaptación inicial se reutilizaron sin cambios 127 de los 135 archivos
 originales de frontend/src; se añadieron el transporte Sites y el backend de Workers.
 upstream-backend y upstream-docs conservan las referencias originales y sus pruebas.
@@ -37,77 +37,89 @@ La vista previa usa una identidad QA solo en desarrollo. La autenticación real
 de ChatGPT y la provisión de recursos de producción corresponden al despliegue
 privado de Sites; no se atribuye esa identidad de prueba al usuario real.
 
-La sincronización HTTP tiene latencia aproximada de 1 segundo, recuperación de
-escena persistida cada 5 segundos y no equivale a Socket.IO a 60 fps. Solo se prueba
+La sincronización HTTP tiene latencia aproximada de 1 segundo y no equivale a
+Socket.IO a 60 fps. Solo se prueba
 la cuenta personal en varias sesiones; no se afirma colaboración pública multiusuario.
-Los ajustes del lienzo de otras sesiones se aplican al recargar o resolver un conflicto de guardado, no en tiempo real.
+Los ajustes del lienzo guardados por otra sesión se aplican en vivo, salvo los que tengan un cambio local sin guardar.
 El historial se conserva hasta borrar permanentemente el dibujo. Los respaldos
 compatibles con upstream contienen el estado actual, no todo el historial.
 
+## Guardado y colaboración
+
+El editor guarda con `PATCH /api/drawings/:id/scene`: elementos nuevos o cambiados,
+`removedIds`, `moves` y `check` (número de elementos y suma de versiones) sobre
+`baseVersion`. `server/scene.ts` aplica el cambio a la escena guardada. Si la versión
+no coincide responde `409 VERSION_CONFLICT`; si el resultado no encaja,
+`409 DELTA_MISMATCH`, y el editor reintenta con un PUT completo. Ambos incluyen
+`currentVersion`.
+
+Todas las revisiones pasan por `commitScene` en `server/api.ts`: escriben un objeto
+nuevo en R2 y, en un mismo batch D1, el snapshot, el CAS de versión y un evento. El
+evento es `scene-delta` con los cambios o, si superan 512 KB o es un guardado completo,
+`scene-saved` solo con la versión. Lleva la sesión emisora (`X-Socket-Id`), que no
+relee sus propios guardados.
+
+`frontend/src/api/sitesSocket.ts` imita Socket.IO sobre HTTP: sondea
+`GET /drawings/:id/events` cada segundo, que devuelve eventos y versión actual leídos
+en la misma transacción. Si aparece una versión sin su delta, lee la escena guardada,
+como máximo cada 5 segundos. No transmite `visible-bounds`, por lo que el modo de
+seguimiento no se ofrece.
+
+Renombrar o mover un dibujo no cambia su versión, porque invalidaría la base de un
+editor abierto. Guardar una miniatura tampoco crea versión ni historial: sustituye el
+objeto R2 de la revisión actual y se descarta (`skipped`) si `expectedVersion` ya no es
+la vigente. Restaurar una versión da a cada elemento una revisión superior y marca como
+borrados los posteriores, para que otra pestaña no los reintroduzca.
+
+El estilo predeterminado de formas nuevas se guarda en las preferencias de la cuenta o
+en `appState.defaultElementStyle` del dibujo; un guardado normal lo conserva y `null` lo
+borra.
+
 ## Localización
 
-La interfaz admite inglés (`en`), español y chino (`zh-CN`, traducción parcial con
-respaldo en inglés). En la primera visita se usa `navigator.language`; una
-preferencia guardada tiene prioridad. `PreferencesContext` mantiene la preferencia
-`language` en localStorage y la sincroniza con `/api/auth/preferences`. Settings
-ofrece English, Español y 中文 mediante `APP_LANGUAGES`: elegir Español guarda
-`es-ES`, compatible con el `langCode` de Excalidraw. `resolveLocale` lo convierte en
-`es` para la aplicación; ambos comparten la misma preferencia.
-`frontend/src/context/LocaleProvider.tsx` actualiza `<html lang>` al idioma resuelto.
+La interfaz usa el sistema de traducción de upstream en `frontend/src/i18n/`: inglés,
+francés, español, alemán, japonés y chino simplificado, todos completos. En la primera
+visita se usa `navigator.language`; una preferencia guardada tiene prioridad y se
+sincroniza con `/api/auth/preferences`. Settings guarda el código de idioma de
+Excalidraw (`es-ES`), que `resolveLocale` convierte en el de la aplicación (`es`).
 
-`frontend/src/i18n.ts` reúne los módulos de `frontend/src/locales/`: `common.ts`,
-`dashboard.ts`, `editor.ts`, `settings.ts`, `importExport.ts` y `errors.ts`. Cada
-módulo exporta mapas planos: `en` define las claves, `es` tiene el tipo
-`Record<keyof typeof en, string>` y `zhCN` es parcial. TypeScript falla si falta una
-clave española; las claves chinas ausentes usan el texto inglés. Las claves nuevas
-siguen `area.feature.label`; se conservan las claves heredadas `sidebar.*`.
-Todo texto nuevo de la interfaz Sites necesita claves en inglés y español y una
-prueba. Los valores admiten interpolación `{name}`; los plurales definen
-`<base>.one` y `<base>.other`, seleccionados por `Intl.PluralRules`.
+Los textos propios de Sites están en `frontend/src/i18n/sites/`, un módulo por idioma,
+y `frontend/src/i18n/registry.ts` los une a los de upstream. `en.ts` define las claves
+(`sites.*` y `errors.<CODE>`) y TypeScript falla si falta una en otro idioma. No se
+editan los archivos de `frontend/src/i18n/locales/`, que son de upstream. Los valores
+admiten `{name}` y plurales `{count, plural, one {...} other {...}}`.
 
-El hook `useLocale()` devuelve `{ locale, language, setLanguage, t, plural }`.
-Fuera de React, o en proveedores por encima de `LocaleProvider`, están disponibles
-`translate`, `plural` y `getCurrentLocale` desde `frontend/src/i18n.ts`.
-`frontend/src/locales/format.ts` centraliza fechas, tiempo relativo, números,
-porcentajes, tamaños en bytes y la selección de locale de date-fns. Para pruebas,
-`LocaleTestProvider` en `frontend/tests/helpers/locale.tsx` permite elegir idioma;
-los componentes sin proveedor usan inglés.
+En componentes se usa `t` de `useLocale()`; fuera de React, `translateCurrent`.
+`frontend/src/i18n/format.ts` formatea fechas y tiempos relativos. En las pruebas,
+`LocaleTestProvider` (`frontend/tests/helpers/locale.tsx`) permite elegir idioma.
 
-Los errores del adaptador devuelven `{ error, code }` sin cambiar el texto inglés
-de `error` ni el estado HTTP. El catálogo central de 49 códigos está en
-`server/error-codes.ts`; el serializador de `server/api.ts` lo aplica por texto
-exacto. Todo error nuevo debe añadir su código a ese catálogo (el tipo
-`ApiErrorMessage` impide compilar textos no catalogados) y sus traducciones
-`errors.<CODE>` a `frontend/src/locales/errors.ts`.
-`frontend/src/utils/getApiErrorMessage.ts` traduce por `code`; si falta o no se
-reconoce, conserva el texto del servidor. Su variante `getApiErrorMessageAsync`
-decodifica los cuerpos JSON recibidos como Blob, como en la exportación de
-respaldos. `tests/adapter.integration.mjs` comprueba los códigos y los contratos de
-error; `frontend/tests/i18n*.test.tsx` cubre la localización.
+Los errores del adaptador devuelven `{ error, code }`, con `error` en inglés. El
+catálogo está en `server/error-codes.ts` y el tipo `ApiErrorMessage` impide compilar
+textos sin código. `localizeApiError`, en `frontend/src/api/client.ts`, pone la
+traducción de `errors.<CODE>` en `message`, que es el campo que leen los componentes de
+upstream; también decodifica los errores JSON recibidos como Blob. Sin un código
+conocido se conserva el texto del servidor. `frontend/tests/sites-i18n.test.tsx`
+comprueba que cada código tenga traducción en todos los idiomas.
 
-El alcance incluye Dashboard, los controles propios alrededor del editor,
-Settings (incluido Advanced), las partes visibles de Profile, importación,
-exportación, subidas y avisos de compartir accesibles en Sites. La interfaz
-interna de Excalidraw usa su locale `es-ES`. Quedan fuera el acceso/registro y
-restablecimiento de contraseña locales, Admin, API keys, gestión S3 y los cuerpos
-inactivos de compartir de upstream. No se traducen los nombres creados por el
-servidor (`"Untitled Drawing"`, `" (copy)"`), el contenido del usuario ni los nombres
-de producto.
+Algunos mensajes de importación y exportación siguen en inglés porque upstream no los
+traduce. Tampoco se traducen los nombres creados por el servidor (`"Untitled Drawing"`,
+`" (copy)"`) ni el contenido del usuario.
 
 ## Editor Excalidraw
 
 El editor se fija exactamente a `@excalidraw/excalidraw@0.18.0-6917251`, build de
 excalidraw.com del 17 de diciembre de 2026, commit
 `69172518099dde53f96febec45971759576f4c3a` de la rama `release`, canal npm `next`.
-Este pin es independiente del rango `^0.18.1` de ExcaliDash 0.7.0. Incluye notas
+Este pin es independiente del rango `^0.18.1` de ExcaliDash 0.8.0. Incluye notas
 adhesivas, Bucket Fill y selección con lazo; React permanece en 18.3.1. El conversor
 Mermaid pasa a 3.6.0 como dependencia del editor.
 
-Las tres rutas de miniaturas (importación, dashboard y guardado del editor) usan
-`exportScene({ type: "svg", data, config })` en lugar de `exportToSvg`. Conservan
-los archivos de imagen, tema claro, padding 10, blanco de respaldo y
-`embedScene: false`; dashboard y editor mantienen la transparencia para el fondo
-predeterminado. La prop `onExcalidrawAPI` sustituye a `excalidrawAPI` y admite
+Las miniaturas (importación, dashboard y guardado del editor) y las diapositivas usan
+`exportScene({ type, data, config })`: el editor fijado no exporta `exportToSvg`,
+`exportToCanvas` ni `exportToBlob`. Las miniaturas conservan las imágenes, el tema
+claro, el padding 10 y las fuentes embebidas; dashboard y editor mantienen la
+transparencia para el fondo predeterminado. Se muestran en un `<img>`, porque el
+Worker no sanea el SVG. La prop `onExcalidrawAPI` sustituye a `excalidrawAPI` y admite
 `null` al desmontar, dejando la API y su estado de disponibilidad limpios.
 
 La colaboración, la detección de cambios salientes y la reconciliación del guardado

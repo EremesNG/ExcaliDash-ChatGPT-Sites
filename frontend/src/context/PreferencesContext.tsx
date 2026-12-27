@@ -28,6 +28,7 @@ const KNOWN_KEYS: PreferenceKey[] = [
   "editorAutoHide",
   "compactSidebar",
   "appendDroppedDrawings",
+  "defaultElementStyle",
 ];
 
 const pickKnown = (source: Partial<Preferences>): Preferences => {
@@ -259,7 +260,6 @@ export const PreferencesProvider: React.FC<{ children: React.ReactNode }> = ({
   );
 };
 
-// eslint-disable-next-line react-refresh/only-export-components -- Hook shares its context with the provider.
 export const useUpdatePreferences = () => {
   const updatePreferences = useContext(UpdatePreferencesContext);
   if (!updatePreferences)

@@ -2,7 +2,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import { PencilRuler } from "lucide-react";
 import { getEditorStatus, type EditorStatus } from "../../api/system";
 import { useLocale } from "../../context/useLocale";
-import { formatDate } from "../../locales/format";
+import { formatDateTime } from "../../i18n/format";
 import type { Locale } from "../../i18n";
 import { SettingsRow } from "./SettingsRow";
 
@@ -14,7 +14,7 @@ type EditorCheck =
 const dateSuffix = (iso: string, locale: Locale) => {
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) return "";
-  const formatted = formatDate(date, locale, {
+  const formatted = formatDateTime(date, locale, {
     month: "short",
     day: "numeric",
     year: "numeric",
@@ -30,7 +30,7 @@ const CommitLink = ({ sha, label }: { sha: string; label: string }) => {
       href={`https://github.com/excalidraw/excalidraw/commit/${encodeURIComponent(sha)}`}
       target="_blank"
       rel="noopener noreferrer"
-      aria-label={t("settings.editor.commitLink", { commit: label })}
+      aria-label={t("sites.editor.commitLink", { commit: label })}
       className="font-bold text-indigo-600 underline underline-offset-2 dark:text-indigo-400"
     >
       {label}
@@ -40,18 +40,18 @@ const CommitLink = ({ sha, label }: { sha: string; label: string }) => {
 
 const CheckDescription = ({ check }: { check: EditorCheck }): ReactNode => {
   const { t, locale } = useLocale();
-  if (check.state === "loading") return t("settings.editor.checking");
-  if (check.state === "failed") return t("settings.editor.failed");
+  if (check.state === "loading") return t("sites.editor.checking");
+  if (check.state === "failed") return t("sites.editor.failed");
 
   const { pinned, upstream, status } = check.editor;
   const pinnedLink = <CommitLink sha={pinned.commit} label={pinned.shortCommit} />;
   if (!upstream || status === "unavailable") {
-    return <>{t("settings.editor.unavailable")} {pinnedLink}</>;
+    return <>{t("sites.editor.unavailable")} {pinnedLink}</>;
   }
   if (status === "match") {
     return (
       <>
-        {t("settings.editor.match")} {pinnedLink}
+        {t("sites.editor.match")} {pinnedLink}
         {dateSuffix(pinned.releasedAt, locale)}
       </>
     );
@@ -65,14 +65,14 @@ const CheckDescription = ({ check }: { check: EditorCheck }): ReactNode => {
   if (status === "newer") {
     return (
       <>
-        {t("settings.editor.newer")} {upstreamBuild} ·{" "}
+        {t("sites.editor.newer")} {upstreamBuild} ·{" "}
         <span className="font-bold text-amber-700 dark:text-amber-400">
-          {t("settings.editor.update")}
+          {t("sites.editor.update")}
         </span>
       </>
     );
   }
-  return <>{t("settings.editor.different")} {upstreamBuild}</>;
+  return <>{t("sites.editor.different")} {upstreamBuild}</>;
 };
 
 export const EditorStatusRow = ({ active }: { active: boolean }) => {
@@ -98,12 +98,12 @@ export const EditorStatusRow = ({ active }: { active: boolean }) => {
   return (
     <SettingsRow
       icon={<PencilRuler size={20} />}
-      tileClassName="border-black bg-indigo-300 text-black dark:border-neutral-700 dark:bg-indigo-400 dark:text-black"
-      title={t("settings.editor.title")}
+      tileClassName="bg-indigo-400"
+      title={t("sites.editor.title")}
       description={<span role="status"><CheckDescription check={check} /></span>}
     >
-      <span className="rounded-full border-2 border-black px-2.5 py-0.5 text-xs font-black dark:border-neutral-600 dark:text-neutral-200">
-        {import.meta.env.VITE_EXCALIDRAW_VERSION || t("settings.version.unknown")}
+      <span className="ui-count">
+        {import.meta.env.VITE_EXCALIDRAW_VERSION || t("settings.unknownVersion")}
       </span>
     </SettingsRow>
   );

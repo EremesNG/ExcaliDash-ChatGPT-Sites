@@ -32,12 +32,7 @@ type AdvancedSettingsProps = {
   setImportSuccess: React.Dispatch<React.SetStateAction<SuccessDialogState>>;
 };
 
-type AdvancedPanelProps = AdvancedSettingsProps & {
-  onToggle: React.ReactEventHandler<HTMLDetailsElement>;
-  editorRow: React.ReactNode;
-};
-
-const AdvancedPanel = ({
+export const AdvancedSettings = ({
   authEnabled,
   authToggleLoading,
   backupImportLoading,
@@ -51,28 +46,31 @@ const AdvancedPanel = ({
   confirmToggleAuthEnabled,
   setImportError,
   setImportSuccess,
-  onToggle,
-  editorRow,
-}: AdvancedPanelProps) => {
-  const { t, plural } = useLocale();
+}: AdvancedSettingsProps) => {
+  const { t } = useLocale();
+  // The editor status is requested only once the panel has been opened.
+  const [opened, setOpened] = useState(false);
   return (
     <details
-      onToggle={onToggle}
-      className="group mt-10 overflow-hidden rounded-2xl border-2 border-black bg-white shadow-[4px_4px_0px_0px_rgba(0,0,0,1)] dark:border-neutral-700 dark:bg-neutral-900 dark:shadow-[4px_4px_0px_0px_rgba(255,255,255,0.2)]"
+      className="ui-card group mt-8 overflow-hidden"
+      onToggle={(event) => {
+        if (event.currentTarget.open) setOpened(true);
+      }}
     >
-      <summary className="flex cursor-pointer select-none items-center gap-2 px-4 py-3.5 text-sm font-bold text-slate-800 dark:text-neutral-200 sm:px-5 sm:text-base">
+      <summary className="flex cursor-pointer select-none items-center gap-2 px-4 py-3.5 text-sm font-bold text-slate-900 dark:text-white sm:px-5 sm:text-base">
         <ChevronRight
           size={16}
+          strokeWidth={2.5}
           className="transition-transform group-open:rotate-90"
         />
-        {t("settings.advanced.title")}
+        {t("settings.advanced")}
       </summary>
       <div className="divide-y divide-slate-100 border-t-2 border-slate-100 dark:divide-neutral-800 dark:border-neutral-800">
         <SettingsRow
           icon={<Upload size={20} />}
-          tileClassName="border-black bg-blue-400 text-black dark:border-neutral-700 dark:bg-blue-400 dark:text-black"
-          title={t("settings.backup.importTitle")}
-          description={t("settings.backup.description")}
+          tileClassName="bg-blue-400"
+          title={t("settings.importBackup")}
+          description={t("settings.importBackupDescription")}
         >
           <input
             type="file"
@@ -93,15 +91,17 @@ const AdvancedPanel = ({
             disabled={backupImportLoading}
             className={settingsButtonClass}
           >
-            {backupImportLoading ? t("settings.files.verifying") : t("settings.files.chooseOne")}
+            {backupImportLoading
+              ? t("settings.verifying")
+              : t("settings.chooseFile")}
           </button>
         </SettingsRow>
 
         <SettingsRow
           icon={<ArchiveRestore size={20} />}
-          tileClassName="border-black bg-amber-300 text-black dark:border-neutral-700 dark:bg-amber-400 dark:text-black"
-          title={t("settings.legacy.title")}
-          description={t("settings.legacy.description")}
+          tileClassName="bg-amber-400"
+          title={t("settings.legacyImport")}
+          description={t("sites.legacyImport.description")}
         >
           <input
             type="file"
@@ -120,8 +120,7 @@ const AdvancedPanel = ({
                 if (files.length > 1) {
                   setImportError({
                     isOpen: true,
-                    message:
-                      t("settings.legacy.separate"),
+                    message: t("settings.errors.legacyDbSeparately"),
                   });
                 } else {
                   await verifyLegacyDbFile(databaseFile);
@@ -133,16 +132,18 @@ const AdvancedPanel = ({
               if (result.failed > 0) {
                 setImportError({
                   isOpen: true,
-                  message: t("settings.legacy.errors", {
-                    success: plural("settings.legacy.succeeded", result.success),
-                    failed: plural("settings.legacy.failed", result.failed),
+                  message: t("settings.importCompletedWithErrors", {
+                    success: result.success,
+                    failed: result.failed,
                     errors: result.errors.join("\n"),
                   }),
                 });
               } else {
                 setImportSuccess({
                   isOpen: true,
-                  message: plural("settings.legacy.imported", result.success),
+                  message: t("settings.importedFiles", {
+                    count: result.success,
+                  }),
                 });
               }
               event.target.value = "";
@@ -155,28 +156,28 @@ const AdvancedPanel = ({
             disabled={legacyDbImportLoading}
             className={settingsButtonClass}
           >
-            {legacyDbImportLoading ? t("settings.files.verifying") : t("settings.files.chooseMany")}
+            {legacyDbImportLoading
+              ? t("settings.verifying")
+              : t("settings.chooseFiles")}
           </button>
         </SettingsRow>
 
         <SettingsRow
           icon={<ShieldCheck size={20} />}
-          tileClassName="border-black bg-slate-300 text-black dark:border-neutral-700 dark:bg-neutral-700 dark:text-white"
+          tileClassName="bg-slate-300"
           title={
             isManagedAuthMode
-              ? t("settings.auth.title")
+              ? t("sites.auth.title")
               : authEnabled
-                ? t("settings.auth.on")
-                : t("settings.auth.off")
+                ? t("settings.authOn")
+                : t("settings.authOff")
           }
           description={
             isManagedAuthMode
-              ? t("settings.auth.managed")
-              : authEnabled
-                ? user?.role === "ADMIN"
-                  ? t("settings.auth.multiUser")
-                  : t("settings.auth.adminOnly")
-                : t("settings.auth.singleUser")
+              ? t("sites.auth.managed")
+              : authEnabled && user?.role !== "ADMIN"
+                ? t("settings.onlyAdminsCanDisable")
+                : undefined
           }
         >
           {isManagedAuthMode ? null : (
@@ -191,48 +192,32 @@ const AdvancedPanel = ({
             >
               {authToggleLoading
                 ? authEnabled
-                  ? t("settings.auth.disabling")
-                  : t("settings.auth.enabling")
+                  ? t("settings.disabling")
+                  : t("settings.enabling")
                 : authEnabled
-                  ? t("settings.auth.disable")
-                  : t("settings.auth.enable")}
+                  ? t("settings.disable")
+                  : t("settings.enable")}
             </button>
           )}
         </SettingsRow>
 
         <SettingsRow
           icon={<Info size={20} />}
-          tileClassName="border-black bg-gray-300 text-black dark:border-neutral-700 dark:bg-neutral-700 dark:text-white"
-          title={t("settings.version.title")}
+          tileClassName="bg-slate-300"
+          title={t("settings.version")}
           description={
             buildLabel ? (
-              <span className="font-bold text-red-500 dark:text-red-400">
+              <span className="font-bold text-rose-600 dark:text-rose-400">
                 {buildLabel}
               </span>
             ) : undefined
           }
         >
-          <span className="rounded-full border-2 border-black px-2.5 py-0.5 text-xs font-black dark:border-neutral-600 dark:text-neutral-200">
-            {appVersion}
-          </span>
+          <span className="ui-count">{appVersion}</span>
         </SettingsRow>
 
-        {editorRow}
+        <EditorStatusRow active={opened} />
       </div>
     </details>
-  );
-};
-
-export const AdvancedSettings = (props: AdvancedSettingsProps) => {
-  // The editor status is requested only once the panel has been opened.
-  const [opened, setOpened] = useState(false);
-  return (
-    <AdvancedPanel
-      {...props}
-      onToggle={(event) => {
-        if (event.currentTarget.open) setOpened(true);
-      }}
-      editorRow={<EditorStatusRow active={opened} />}
-    />
   );
 };

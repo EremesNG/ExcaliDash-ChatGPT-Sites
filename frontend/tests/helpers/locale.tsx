@@ -1,9 +1,18 @@
-import React, { useEffect, useMemo, useState } from "react";
-import { createLocaleValue, LocaleContext } from "../../src/context/localeContext";
-import { getCurrentLocale, setCurrentLocale } from "../../src/i18n";
+import React, { useMemo, useState } from "react";
+import { LocaleContext } from "../../src/context/localeContext";
+import {
+  loadLocale,
+  resolveLocale,
+  setCurrentLocale,
+  SUPPORTED_LOCALES,
+  translate,
+} from "../../src/i18n";
 
-// Use inside act(() => create(<LocaleTestProvider language="es-ES">…</LocaleTestProvider>)).
-// No Auth/Preferences providers or browser globals needed; unmount restores utilities.
+// Loaded up front, so rendering in any language stays synchronous.
+await Promise.all(SUPPORTED_LOCALES.map(loadLocale));
+
+// LocaleProvider without its preferences and browser globals. Call
+// setCurrentLocale("en") after a test that reads translations outside React.
 export const LocaleTestProvider = ({
   language: initialLanguage,
   children,
@@ -12,16 +21,17 @@ export const LocaleTestProvider = ({
   children: React.ReactNode;
 }) => {
   const [language, setLanguage] = useState(initialLanguage);
+  const locale = resolveLocale(language);
+  setCurrentLocale(locale);
   const value = useMemo(
-    () => createLocaleValue(language, setLanguage),
-    [language],
+    () => ({
+      locale,
+      language,
+      setLanguage,
+      t: (key: Parameters<typeof translate>[1], params?: Parameters<typeof translate>[2]) =>
+        translate(locale, key, params),
+    }),
+    [locale, language],
   );
-
-  useEffect(() => {
-    const previous = getCurrentLocale();
-    setCurrentLocale(value.locale);
-    return () => setCurrentLocale(previous);
-  }, [value.locale]);
-
   return <LocaleContext.Provider value={value}>{children}</LocaleContext.Provider>;
 };

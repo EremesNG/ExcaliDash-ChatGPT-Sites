@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
-import { SCENE_RASTER_IMAGE_ID } from "../src/utils/previewSvg";
-import { renderPreviewSvg } from "../src/utils/renderPreview";
+import {
+  SCENE_RASTER_IMAGE_ID,
+  renderPreviewSvg,
+} from "../src/utils/renderPreview";
 
 const scene = (count: number) =>
   Array.from({ length: count }, (_, i) => ({

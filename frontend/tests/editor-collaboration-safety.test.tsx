@@ -1,3 +1,4 @@
+import { createSceneBase } from "../src/pages/editor/sceneBase";
 import { getElementOrder } from "../src/pages/editor/shared";
 import React, { useLayoutEffect } from "react";
 import { act, create, type ReactTestRenderer } from "react-test-renderer";
@@ -373,6 +374,15 @@ describe("outgoing element changes", () => {
     expect(h.socket.emit).not.toHaveBeenCalled();
     expect(h.save).not.toHaveBeenCalled();
   });
+  it("ignores the empty values the editor fills in when a drawing opens", async () => {
+    const h = makeBroadcastHarness();
+    await mount(h.Harness);
+    const { link: _link, ...stored } = element("local", 1, { boundElements: null, link: null });
+    h.record(stored);
+    await act(async () => h.broadcast({ ...stored, boundElements: [], groupIds: [], link: null }));
+    expect(h.socket.emit).not.toHaveBeenCalled();
+    expect(h.save).not.toHaveBeenCalled();
+  });
   it("detects nested edits even when an element object is reused", async () => {
     const h = makeBroadcastHarness();
     await mount(h.Harness);
@@ -450,6 +460,19 @@ describe("remote collaboration staging", () => {
       expect(h.refs.latestElementsRef.current).toEqual([edited]);
     },
   );
+  it.each([
+    ["adopts the order of a peer's new element", ["local"], ["local", "peer"]],
+    ["keeps an unsent local reorder pending", ["other", "local"], ["other", "local"]],
+  ])("%s", async (_name, synced, expected) => {
+    const h = makeHarness();
+    await mount(h.Harness);
+    h.setLive([element("local", 1)]);
+    h.refs.lastSyncedElementOrderRef.current = synced;
+    sockets[0].handlers.get("element-update")({ elements: [element("peer", 1)] });
+    await flushFrames();
+    expect(getElementOrder(h.refs.latestElementsRef.current)).toEqual(["local", "peer"]);
+    expect(h.refs.lastSyncedElementOrderRef.current).toEqual(expected);
+  });
   it("keeps the newest delta when an older packet arrives before the animation flush", async () => {
     const h = makeHarness();
     await mount(h.Harness);
@@ -777,6 +800,7 @@ describe("remote collaboration staging", () => {
   });
   it("keeps the canvas and selector on the account grid step after a peer save", async () => {
     const h = makeHarness();
+    Object.assign(h.input, { currentDrawingVersionRef: ref(1) });
     function Harness() {
       const [gridStep, setGridStep] = React.useState(5);
       useEditorGridStep({ ...h.input, gridStep });
@@ -806,14 +830,21 @@ describe("remote collaboration staging", () => {
     await flushFrames();
 
     expect(h.editor.getSceneElementsIncludingDeleted()).toEqual([element("peer", 2)]);
-    expect(h.editor.updateScene.mock.calls.every(([scene]) => !("appState" in scene))).toBe(true);
+    // The peer's canvas settings apply; its account preferences do not.
+    expect(h.editor.getAppState()).toMatchObject({
+      viewBackgroundColor: "#aabbcc", gridSize: 40, gridModeEnabled: true,
+    });
     expect(selector().props.value).toBe(5);
     expect(h.editor.getAppState().gridStep).toBe(5);
     expect(h.editor.getAppState()).not.toHaveProperty("theme");
     expect(h.editor.getAppState()).not.toHaveProperty("langCode");
   });
-  it("catches up the peer shape on join without applying peer canvas settings", async () => {
+  it("keeps an unsaved local canvas setting while catching up the peer's on join", async () => {
     const h = makeHarness();
+    Object.assign(h.input, {
+      currentDrawingVersionRef: ref(1),
+      sceneBaseRef: ref(createSceneBase(1, [], { viewBackgroundColor: "#ffffff", gridSize: 20 }, {})),
+    });
     await mount(h.Harness);
     h.setAppState({ viewBackgroundColor: "#ff0000", gridSize: 20 });
     vi.mocked(api.getDrawing).mockResolvedValueOnce({
@@ -830,7 +861,7 @@ describe("remote collaboration staging", () => {
 
     expect(h.editor.getSceneElementsIncludingDeleted()).toEqual([element("peer", 2)]);
     expect(h.editor.getAppState()).toMatchObject({
-      viewBackgroundColor: "#ff0000", gridSize: 20,
+      viewBackgroundColor: "#ff0000", gridSize: 40,
     });
   });
   it("catches up missed persisted peer edits on each room join while preserving unsaved local work", async () => {
@@ -905,7 +936,11 @@ describe("remote collaboration staging", () => {
     expect(h.refs.latestElementsRef.current).toEqual([]);
   });
 });
-describe("Sites presence", () => {
+describe("follow mode", () => {
+  const emitted = (socket: any, event: string) =>
+    socket.emit.mock.calls
+      .filter(([name]: [string]) => name === event)
+      .map(([, payload]: [string, any]) => payload);
   it("keys collaborators by person and keeps them as away until their last tab leaves", async () => {
     const h = makeHarness();
     await mount(h.Harness);
@@ -949,7 +984,7 @@ describe("Sites presence", () => {
     });
     expect(collaborators().size).toBe(0);
   });
-  it("lists connected peers before their cursor is seen", async () => {
+  it("lists connected peers as followable before their cursor is seen", async () => {
     const h = makeHarness();
     await mount(h.Harness);
     await act(async () => {
@@ -970,11 +1005,236 @@ describe("Sites presence", () => {
       userState: "away",
     });
   });
-  it("does not attempt viewport follow on Sites transport", async () => {
+  // Excalidraw calls its follow target socketId; ours is the user id.
+  const follow = (h: any, userId: string) =>
+    h.setAppState({ userToFollow: { socketId: userId, username: userId } });
+  it("applies viewports only from the followed person in this drawing", async () => {
     const h = makeHarness();
     await mount(h.Harness);
-    expect(sockets[0].handlers.has("visible-bounds")).toBe(false);
-    expect(h.editor.onScrollChange).not.toHaveBeenCalled();
-    expect(h.editor.onUserFollow).not.toHaveBeenCalled();
+    follow(h, "user-b");
+    const bounds = [10, 20, 110, 70];
+    const handler = sockets[0].handlers.get("visible-bounds");
+    // Someone else, and the followed person in another drawing, are ignored.
+    handler({ drawingId: "drawing", userId: "user-c", bounds });
+    handler({ drawingId: "other", userId: "user-b", bounds });
+    expect(h.editor.updateScene).not.toHaveBeenCalled();
+    // The followed person's viewport is fitted to ours.
+    handler({ drawingId: "drawing", userId: "user-b", bounds });
+    expect(h.editor.updateScene).toHaveBeenCalledWith({
+      appState: { scrollX: -10, scrollY: -20, zoom: { value: 2 } },
+      captureUpdate: "NEVER",
+    });
+  });
+  it("ignores malformed or out-of-range viewports from the followed person", async () => {
+    const h = makeHarness();
+    await mount(h.Harness);
+    follow(h, "user-b");
+    const handler = sockets[0].handlers.get("visible-bounds");
+    for (const bounds of [
+      [10, 20, 110],
+      ["10", "20", "110", "70"],
+      [10, NaN, 110, 70],
+      [10, 20, Infinity, 70],
+      [110, 20, 10, 70],
+      [0, 0, 1e300, 1e300],
+      [1e308, 0, 1.7e308, 70],
+      null,
+    ]) {
+      handler({ drawingId: "drawing", userId: "user-b", bounds });
+    }
+    expect(h.editor.updateScene).not.toHaveBeenCalled();
+    // A later valid viewport still applies.
+    handler({
+      drawingId: "drawing",
+      userId: "user-b",
+      bounds: [10, 20, 110, 70],
+    });
+    expect(h.editor.updateScene).toHaveBeenCalledTimes(1);
+  });
+  it("broadcasts its viewport on scroll and when a peer joins, keeping the last scroll of a burst", async () => {
+    const h = makeHarness();
+    await mount(h.Harness);
+    const socket = sockets[0];
+    const [[onScrollChange]] = h.editor.onScrollChange.mock.calls as any;
+    // The first scroll is sent at once, saying we follow nobody.
+    onScrollChange();
+    expect(emitted(socket, "visible-bounds")).toEqual([
+      { drawingId: "drawing", bounds: [0, 0, 100, 50], following: null },
+    ]);
+    // A burst of scrolls sends one trailing update after the throttle.
+    onScrollChange();
+    onScrollChange();
+    expect(emitted(socket, "visible-bounds")).toHaveLength(1);
+    vi.advanceTimersByTime(50);
+    expect(emitted(socket, "visible-bounds")).toHaveLength(2);
+    const peer = { id: "user-b", socketId: "socket-b", name: "B" };
+    vi.advanceTimersByTime(50);
+    // A newcomer gets our viewport without waiting for us to scroll.
+    await act(async () => {
+      socket.handlers.get("presence-update")([{ ...peer, isActive: true }]);
+    });
+    expect(emitted(socket, "visible-bounds")).toHaveLength(3);
+    vi.advanceTimersByTime(50);
+    // A presence change that adds nobody sends nothing.
+    await act(async () => {
+      socket.handlers.get("presence-update")([{ ...peer, isActive: false }]);
+    });
+    vi.advanceTimersByTime(50);
+    expect(emitted(socket, "visible-bounds")).toHaveLength(3);
+  });
+  it("stays quiet while following and reports its viewport after unfollowing", async () => {
+    const h = makeHarness();
+    await mount(h.Harness);
+    const socket = sockets[0];
+    const userToFollow = { socketId: "user-b", username: "B" };
+    h.setAppState({ userToFollow });
+    // While following, our scrolls only mirror the leader; nothing is sent.
+    const [[onScrollChange]] = h.editor.onScrollChange.mock.calls as any;
+    onScrollChange();
+    vi.advanceTimersByTime(50);
+    expect(emitted(socket, "visible-bounds")).toEqual([]);
+    // Unfollowing tells peers where we are now, and that we follow nobody.
+    h.setAppState({ userToFollow: null });
+    const [[onUserFollow]] = h.editor.onUserFollow.mock.calls as any;
+    onUserFollow({ userToFollow, action: "UNFOLLOW" });
+    expect(emitted(socket, "visible-bounds")).toHaveLength(1);
+  });
+  it("jumps to a person's last known viewport when following them", async () => {
+    const h = makeHarness();
+    await mount(h.Harness);
+    // A viewport arriving while we follow nobody is only remembered.
+    sockets[0].handlers.get("visible-bounds")({
+      drawingId: "drawing",
+      userId: "user-b",
+      bounds: [10, 20, 110, 70],
+    });
+    expect(h.editor.updateScene).not.toHaveBeenCalled();
+    // Following them applies it straight away.
+    follow(h, "user-b");
+    const [[onUserFollow]] = h.editor.onUserFollow.mock.calls as any;
+    onUserFollow({
+      userToFollow: { socketId: "user-b", username: "B" },
+      action: "FOLLOW",
+    });
+    expect(h.editor.updateScene).toHaveBeenCalledWith({
+      appState: { scrollX: -10, scrollY: -20, zoom: { value: 2 } },
+      captureUpdate: "NEVER",
+    });
+  });
+  it("keeps following a person while any of their tabs remain", async () => {
+    const h = makeHarness();
+    await mount(h.Harness);
+    const tab = (socketId: string) => ({
+      id: "user-b",
+      socketId,
+      name: "B",
+      color: "#00ff00",
+      isActive: true,
+    });
+    await act(async () => {
+      sockets[0].handlers.get("presence-update")([
+        tab("socket-b1"),
+        tab("socket-b2"),
+      ]);
+    });
+    follow(h, "user-b");
+    // One of their two tabs closes; the person, and so the follow, remain.
+    await act(async () => {
+      sockets[0].handlers.get("presence-update")([tab("socket-b2")]);
+    });
+    expect([...h.editor.getAppState().collaborators.keys()]).toEqual([
+      "user-b",
+    ]);
+  });
+  it("follows a chain to its leader and re-resolves when the chain changes", async () => {
+    const h = makeHarness();
+    await mount(h.Harness);
+    const handler = sockets[0].handlers.get("visible-bounds");
+    const view = (userId: string, following: string | null) =>
+      handler({
+        drawingId: "drawing",
+        userId,
+        bounds: [10, 20, 110, 70],
+        following,
+      });
+    // We follow B, who follows A, so B's own viewport is not what we show.
+    follow(h, "user-b");
+    view("user-b", "user-a");
+    expect(h.editor.updateScene).not.toHaveBeenCalled();
+    // A leads the chain, so A's viewport is applied.
+    view("user-a", null);
+    expect(h.editor.updateScene).toHaveBeenCalledTimes(1);
+    // Someone outside the chain changes nothing.
+    view("user-x", null);
+    expect(h.editor.updateScene).toHaveBeenCalledTimes(1);
+    // B stops following, so B now leads and B's viewport is applied.
+    view("user-b", null);
+    expect(h.editor.updateScene).toHaveBeenCalledTimes(2);
+    // A and B following each other leaves no leader, so nothing applies.
+    view("user-a", "user-b");
+    view("user-b", "user-a");
+    expect(h.editor.updateScene).toHaveBeenCalledTimes(2);
+    // Applying a viewport scrolls us, but a follower never re-broadcasts, so
+    // a loop of followers cannot echo messages between each other.
+    const [[onScrollChange]] = h.editor.onScrollChange.mock.calls as any;
+    onScrollChange();
+    vi.advanceTimersByTime(50);
+    expect(emitted(sockets[0], "visible-bounds")).toEqual([]);
+  });
+});
+describe("board default style from saved scenes", () => {
+  const style = { strokeColor: "#1971c2", roughness: 0 };
+  const mountWithStyleListener = async () => {
+    const h = makeHarness();
+    const onBoardDefaultStyle = vi.fn();
+    Object.assign(h.input, {
+      currentDrawingVersionRef: ref<number | null>(1),
+      onBoardDefaultStyle,
+    });
+    await mount(h.Harness);
+    return { h, onBoardDefaultStyle };
+  };
+
+  it("reports a peer's new board default without changing this editor's pen", async () => {
+    const { h, onBoardDefaultStyle } = await mountWithStyleListener();
+    sockets[0].handlers.get("element-update")({
+      elements: [],
+      persisted: true,
+      version: 2,
+      appState: {
+        viewBackgroundColor: "#f8f9fa",
+        defaultElementStyle: style,
+      },
+    });
+    await flushFrames();
+    expect(onBoardDefaultStyle).toHaveBeenLastCalledWith(style);
+    const appliedAppState = h.editor.updateScene.mock.calls
+      .map(([scene]: any[]) => scene.appState)
+      .filter(Boolean);
+    expect(appliedAppState).toEqual([{ viewBackgroundColor: "#f8f9fa" }]);
+  });
+
+  it("treats a saved scene without the key as a cleared board default", async () => {
+    const { onBoardDefaultStyle } = await mountWithStyleListener();
+    sockets[0].handlers.get("element-update")({
+      elements: [],
+      persisted: true,
+      version: 2,
+      appState: { viewBackgroundColor: "#ffffff" },
+    });
+    await flushFrames();
+    expect(onBoardDefaultStyle).toHaveBeenLastCalledWith(null);
+  });
+
+  it("ignores the board default in an older saved scene", async () => {
+    const { onBoardDefaultStyle } = await mountWithStyleListener();
+    sockets[0].handlers.get("element-update")({
+      elements: [],
+      persisted: true,
+      version: 1,
+      appState: { defaultElementStyle: style },
+    });
+    await flushFrames();
+    expect(onBoardDefaultStyle).not.toHaveBeenCalled();
   });
 });

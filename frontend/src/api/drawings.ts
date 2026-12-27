@@ -1,14 +1,18 @@
-import { accountDrawingKey, assertAuthSession, getAuthSessionGeneration, getDrawingCacheUserId } from "../utils/authSession";
-import { translate } from "../i18n";
 import type { Drawing, DrawingSummary } from "../types";
 import { normalizePreviewSvg } from "../utils/previewSvg";
-import { API_URL, api, isAxiosError } from "./client";
+import {
+  accountDrawingKey,
+  assertAuthSession,
+  getAuthSessionGeneration,
+  getDrawingCacheUserId,
+} from "../utils/authSession";
+import { API_URL, api, axios, isAxiosError } from "./client";
 
 // Per-file image upload capability. The endpoint below is served by newer
 // backends only; against an older server the route 404s (or 501s). The first
 // such response flips this flag off for the rest of the session so callers stop
 // attempting per-file uploads and fall back to inlining bytes in the scene PUT
-// (which the server still interns) â€” a new frontend degrades to old behavior.
+// (which the server still interns) — a new frontend degrades to old behavior.
 let fileUploadSupported = true;
 
 export const isFileUploadSupported = (): boolean => fileUploadSupported;
@@ -21,7 +25,7 @@ export type UploadedFileRef = { url: string };
  * `fileId` is Excalidraw's content hash, so re-uploading is a no-op.
  *
  * Returns the ref URL to store in place of the inline dataURL, or `null` when
- * the backend does not support per-file uploads (404/501) â€” in which case the
+ * the backend has no per-file upload route (404/501) — in which case the
  * capability is disabled for the session and the caller keeps the inline bytes.
  * Other errors (network, 413, 5xx) are thrown so the caller can retry.
  */
@@ -48,10 +52,10 @@ export const uploadDrawingFile = async (
         : `/api/files/${drawingId}/${fileId}`;
     return { url };
   } catch (err) {
-    if (
-      isAxiosError(err) &&
-      (err.response?.status === 404 || err.response?.status === 501)
-    ) {
+    const status = isAxiosError(err) ? err.response?.status : undefined;
+    const isAppError =
+      isAxiosError(err) && typeof err.response?.data?.error === "string";
+    if (status === 501 || (status === 404 && !isAppError)) {
       fileUploadSupported = false;
       return null;
     }
@@ -83,14 +87,14 @@ const deserializeTimestamps = <T extends HasTimestamps>(
 
 const deserializeDrawingSummary = (drawing: unknown): DrawingSummary => {
   if (typeof drawing !== "object" || drawing === null)
-    throw new Error(translate("importExport.api.invalidDrawing"));
+    throw new Error("Invalid drawing data");
   const parsed = drawing as HasTimestamps & DrawingSummary;
   return deserializeTimestamps(parsed);
 };
 
 const deserializeDrawing = (drawing: unknown): Drawing => {
   if (typeof drawing !== "object" || drawing === null)
-    throw new Error(translate("importExport.api.invalidDrawing"));
+    throw new Error("Invalid drawing data");
   const parsed = drawing as HasTimestamps & Drawing;
   return deserializeTimestamps({
     ...parsed,
@@ -175,9 +179,12 @@ export async function getDrawings(
 
 export async function getSharedDrawings(
   search?: string,
-  options?: Omit<DrawingQueryOptions, "includeData">,
+  options?: Omit<DrawingQueryOptions, "includeData"> & {
+    includeHidden?: boolean;
+  },
 ): Promise<PaginatedDrawings<DrawingSummary>> {
   const params = buildDrawingParams(search, undefined, options);
+  if (options?.includeHidden) params.includeHidden = "true";
   const response = await api.get<PaginatedDrawings<DrawingSummary>>(
     "/drawings/shared",
     { params },
@@ -189,29 +196,51 @@ export async function getSharedDrawings(
 }
 
 type DrawingWithPreviewFlag = Drawing & { hasPreview?: boolean };
-const drawingValidators = new Map<string, { etag: string; drawing: DrawingWithPreviewFlag }>();
+
+// The browser HTTP cache is not keyed by account, so reads bypass it and the
+// SPA revalidates with its own per-account ETags.
+const MAX_DRAWING_VALIDATORS = 8;
+const drawingValidators = new Map<
+  string,
+  { etag: string; drawing: DrawingWithPreviewFlag }
+>();
+
 export const clearDrawingValidators = () => drawingValidators.clear();
+
+const uncachedRead = {
+  adapter: "fetch",
+  fetchOptions: { cache: "no-store" },
+} as const;
 
 export const getDrawing = async (
   id: string,
-  options?: { omitPreview?: boolean; signal?: AbortSignal },
+  options?: {
+    omitPreview?: boolean;
+    signal?: AbortSignal;
+    speculative?: boolean;
+  },
 ) => {
   // The editor only needs to know whether a thumbnail exists; skipping it can
   // remove most of the response for image-heavy drawings.
   const started = getAuthSessionGeneration();
-  const key = accountDrawingKey(`${id}:${options?.omitPreview ? "compact" : "full"}`);
-  const cached = drawingValidators.get(key);
-  const response = await api.get<DrawingWithPreviewFlag>(
-    `/drawings/${id}`,
-    {
-      params: options?.omitPreview ? { omitPreview: 1 } : undefined,
-      signal: options?.signal,
-      adapter: "fetch",
-      fetchOptions: { cache: "no-store" },
-      headers: cached ? { "If-None-Match": cached.etag } : undefined,
-      validateStatus: (status) => status === 200 || (status === 304 && !!cached),
-    },
+  const key = accountDrawingKey(
+    `${id}:${options?.omitPreview ? "compact" : "full"}`,
   );
+  const cached = drawingValidators.get(key);
+  const request = {
+    ...uncachedRead,
+    params: options?.omitPreview ? { omitPreview: 1 } : undefined,
+    signal: options?.signal,
+    headers: cached ? { "If-None-Match": cached.etag } : undefined,
+    validateStatus: (status: number) =>
+      status === 200 || (status === 304 && !!cached),
+  };
+  const response = options?.speculative
+    ? await axios.get<unknown>(`${API_URL}/drawings/${id}`, {
+        ...request,
+        withCredentials: true,
+      })
+    : await api.get<unknown>(`/drawings/${id}`, request);
   assertAuthSession(started);
   options?.signal?.throwIfAborted();
   if (response.status === 304 && cached) return structuredClone(cached.drawing);
@@ -233,14 +262,14 @@ export const getDrawing = async (
       drawing.accessLevel !== "edit" &&
       drawing.accessLevel !== "owner")
   ) {
-    throw new Error(translate("editor.load.invalidResponse"));
+    throw new Error("Unexpected response while loading drawing");
   }
   const parsed: DrawingWithPreviewFlag = deserializeDrawing(drawing);
   const etag = response.headers?.etag;
   drawingValidators.delete(key);
   if (getDrawingCacheUserId() && typeof etag === "string") {
     drawingValidators.set(key, { etag, drawing: structuredClone(parsed) });
-    if (drawingValidators.size > 8) {
+    if (drawingValidators.size > MAX_DRAWING_VALIDATORS) {
       const oldest = drawingValidators.keys().next().value;
       if (oldest !== undefined) drawingValidators.delete(oldest);
     }
@@ -258,7 +287,7 @@ export const getDrawingPreview = async (
   const started = getAuthSessionGeneration();
   const response = await api.get<{ preview: string | null }>(
     `/drawings/${id}/preview`,
-    { signal, adapter: "fetch", fetchOptions: { cache: "no-store" } },
+    { ...uncachedRead, signal },
   );
   assertAuthSession(started);
   signal?.throwIfAborted();
@@ -421,8 +450,7 @@ const parseSaveResult = (id: string, data: unknown): DrawingSaveResult => {
       ? (data as Record<string, unknown>)
       : null;
   const updatedAt =
-    typeof result?.updatedAt === "number" ? result.updatedAt :
-      typeof result?.updatedAt === "string" ? Date.parse(result.updatedAt) : NaN;
+    typeof result?.updatedAt === "string" ? Date.parse(result.updatedAt) : NaN;
   if (
     !result ||
     typeof result.id !== "string" ||
@@ -430,9 +458,9 @@ const parseSaveResult = (id: string, data: unknown): DrawingSaveResult => {
     result.id !== id ||
     typeof result.version !== "number" ||
     !Number.isInteger(result.version) ||
-    !Number.isFinite(updatedAt)
+    Number.isNaN(updatedAt)
   ) {
-    throw new Error(translate("editor.save.invalidResponse"));
+    throw new Error("Unexpected response while saving drawing");
   }
   return { ...result, id, version: result.version, updatedAt };
 };
@@ -451,55 +479,113 @@ const isCrossOriginApi = (): boolean => {
   }
 };
 
+const sendCompressed = async (
+  json: string,
+  send: (
+    body: Blob | string,
+    headers: Record<string, string>,
+  ) => Promise<{ data: unknown }>,
+  headers: Record<string, string>,
+) => {
+  // Compression and retries are asynchronous: never write under another account.
+  const started = getAuthSessionGeneration();
+  const sendInSession: typeof send = async (body, sendHeaders) => {
+    assertAuthSession(started);
+    const response = await send(body, sendHeaders);
+    assertAuthSession(started);
+    return response;
+  };
+  const gzipped =
+    !gzipRequestsUnsupported && json.length >= GZIP_MIN_BYTES
+      ? await gzipJson(json)
+      : null;
+  if (!gzipped) return sendInSession(json, headers);
+  try {
+    return await sendInSession(gzipped, { ...headers, "Content-Encoding": "gzip" });
+  } catch (err) {
+    // 415: encoding unsupported. 400: a proxy may strip Content-Encoding
+    // while forwarding the compressed bytes. 413 stays a size error.
+    const status = isAxiosError(err) ? err.response?.status : undefined;
+    if (status !== 400 && status !== 415) throw err;
+    const response = await sendInSession(json, headers);
+    gzipRequestsUnsupported = true;
+    return response;
+  }
+};
+
+const saveHeaders = (socketId?: string | null): Record<string, string> => ({
+  "Content-Type": "application/json",
+  Prefer: "return=minimal",
+  ...(socketId ? { "X-Socket-Id": socketId } : {}),
+});
+
 /** Save a scene and request only the resulting metadata. */
 export const saveDrawing = async (
   id: string,
   data: Partial<Drawing> & { expectedVersion?: number },
   options?: { socketId?: string | null },
 ): Promise<DrawingSaveResult> => {
-  const started = getAuthSessionGeneration();
   const json = JSON.stringify(data);
-  const put = async (body: Blob | string, headers: Record<string, string> = {}) => {
-    assertAuthSession(started);
-    const response = await api.put<unknown>(`/drawings/${id}`, body, {
-      headers: { "Content-Type": "application/json", ...headers },
-    });
-    assertAuthSession(started);
-    return response;
-  };
+  const put = (
+    body: Blob | string,
+    headers: Record<string, string> = { "Content-Type": "application/json" },
+  ) => api.put<unknown>(`/drawings/${id}`, body, { headers });
   if (legacySaveRequests) return parseSaveResult(id, (await put(json)).data);
-
-  const headers: Record<string, string> = {
-    Prefer: "return=minimal",
-    ...(options?.socketId ? { "X-Socket-Id": options.socketId } : {}),
-  };
-  const gzipped =
-    !gzipRequestsUnsupported && json.length >= GZIP_MIN_BYTES
-      ? await gzipJson(json)
-      : null;
-  const putPreferred = async () => {
-    if (!gzipped) return put(json, headers);
-    try {
-      return await put(gzipped, { ...headers, "Content-Encoding": "gzip" });
-    } catch (err) {
-      // 415: encoding unsupported. 400: a proxy may strip Content-Encoding
-      // while forwarding the compressed bytes. 413 stays a size error.
-      const status = isAxiosError(err) ? err.response?.status : undefined;
-      if (status !== 400 && status !== 415) throw err;
-      const response = await put(json, headers);
-      gzipRequestsUnsupported = true;
-      return response;
-    }
-  };
 
   let response;
   try {
-    response = await putPreferred();
+    response = await sendCompressed(json, put, saveHeaders(options?.socketId));
   } catch (err) {
     if (!isAxiosError(err) || err.response || !isCrossOriginApi()) throw err;
     response = await put(json);
     legacySaveRequests = true;
   }
+  return parseSaveResult(id, response.data);
+};
+
+export type ScenePatch = {
+  baseVersion: number;
+  upserts: unknown[];
+  removedIds: string[];
+  moves?: [id: string, after: string | null][];
+  appState?: Record<string, unknown>;
+  files?: Record<string, unknown>;
+  check?: { count: number; versions: number };
+};
+
+let scenePatchSupported = true;
+
+export const isScenePatchSupported = (): boolean =>
+  scenePatchSupported && !legacySaveRequests;
+
+export const disableScenePatch = (): void => {
+  scenePatchSupported = false;
+};
+
+export type ScenePatchFailure = "unsupported" | "rejected" | null;
+
+export const classifyScenePatchError = (err: unknown): ScenePatchFailure => {
+  if (!isAxiosError(err)) return null;
+  const status = err.response?.status;
+  if (status === undefined) return isCrossOriginApi() ? "unsupported" : null;
+  if (status === 404 || status === 405 || status === 501) return "unsupported";
+  if (status === 409) {
+    return err.response?.data?.code === "DELTA_MISMATCH" ? "rejected" : null;
+  }
+  return status === 400 || status === 422 ? "rejected" : null;
+};
+
+export const patchDrawingScene = async (
+  id: string,
+  patch: ScenePatch,
+  options?: { socketId?: string | null },
+): Promise<DrawingSaveResult> => {
+  const response = await sendCompressed(
+    JSON.stringify(patch),
+    (body, headers) =>
+      api.patch<unknown>(`/drawings/${id}/scene`, body, { headers }),
+    saveHeaders(options?.socketId),
+  );
   return parseSaveResult(id, response.data);
 };
 

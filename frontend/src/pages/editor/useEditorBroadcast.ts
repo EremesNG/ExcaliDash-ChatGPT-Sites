@@ -4,7 +4,7 @@ import {
   applyUploadedFileRefs,
   getElementOrder,
   getFilesDelta,
-  withSavedImageStatus,
+  getImageElementStatus,
 } from "./shared";
 import type { UploadedFileRefs } from "./shared";
 
@@ -25,7 +25,7 @@ type UseEditorBroadcastParams = {
     files?: Record<string, any>,
   ) => void;
   debouncedSavePreview: (drawingId: string) => void;
-  hasElementChanged: (element: any) => boolean;
+  hasElementChanged: (element: any, status?: unknown) => boolean;
   recordElementVersion: (element: any) => void;
   markSceneChanged: () => void;
 };
@@ -68,8 +68,10 @@ export const useEditorBroadcast = ({
           }
           orderIndex += 1;
         }
-        const change = withSavedImageStatus(element, nextFiles);
-        if (hasElementChanged(change)) {
+        const status = getImageElementStatus(element, nextFiles);
+        if (hasElementChanged(element, status)) {
+          const change =
+            status === element.status ? element : { ...element, status };
           changes.push(change);
           recordElementVersion(change);
         }

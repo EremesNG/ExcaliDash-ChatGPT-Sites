@@ -1,4 +1,3 @@
-import { plural } from "../i18n";
 import { blobToDataUrl } from "./dataUrls";
 
 type ScheduleFileFetch = (
@@ -12,7 +11,7 @@ type ScheduleFileFetch = (
  * base64 `data:` URL but a stored reference — either a same-origin
  * `/api/files/<drawingId>/<fileId>` redirect endpoint or a public S3 URL.
  * Excalidraw can sometimes render a raster `<img>` from such a URL, but SVG
- * image elements fail to render and, more importantly, SVG export embeds
+ * image elements fail to render and, more importantly, `exportToSvg` embeds
  * the bare reference as the `<image href>` so dashboard thumbnails lose every
  * image (the preview sanitizer drops non-`data:` hrefs).
  *
@@ -32,6 +31,16 @@ export const isRehydratableRef = (value: unknown): value is string =>
   value.length > 0 &&
   !value.startsWith("data:") &&
   (value.startsWith("/api/files/") || /^https?:\/\//i.test(value));
+
+export const isStoredSvg = (file: any): boolean =>
+  file?.mimeType === "image/svg+xml" && isRehydratableRef(file.dataURL);
+
+export const withoutStoredSvgs = (
+  files: Record<string, any> | null | undefined,
+): Record<string, any> =>
+  Object.fromEntries(
+    Object.entries(files ?? {}).filter(([, file]) => !isStoredSvg(file)),
+  );
 
 export const filesNeedRehydration = (
   files: Record<string, any> | null | undefined,
@@ -160,9 +169,7 @@ export const rehydrateFilesForExport = async (
 
   if (unresolved.length > 0) {
     throw new Error(
-      plural("importExport.export.bundleFailed", unresolved.length, {
-        files: unresolved.join(", "),
-      }),
+      `Could not bundle ${unresolved.length} drawing image(s): ${unresolved.join(", ")}`,
     );
   }
   return hydrated;
@@ -183,7 +190,7 @@ const REHYDRATE_CONCURRENCY = 6;
  * by one.
  *
  * - Inline (`data:`) entries are skipped — they already render.
- * - A file whose fetch fails is dropped silently (no callback), leaving the
+ * - A raster file whose fetch fails is dropped silently (no callback), leaving the
  *   original reference on the canvas rather than blanking the image.
  * - `isCancelled` is polled before dispatching each fetch and again before
  *   each callback, so a stale load aborts without touching the new scene.
@@ -214,6 +221,8 @@ export const rehydrateFilesProgressive = async (
       if (signal?.aborted || isCancelled?.()) return;
       if (dataURL) {
         onFileReady(fileId, { ...(file as any), dataURL });
+      } else if (isStoredSvg(file)) {
+        onFileReady(fileId, file);
       }
     }
   };

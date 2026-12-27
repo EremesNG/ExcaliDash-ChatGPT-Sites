@@ -1,4 +1,3 @@
-import { isDefaultPreviewBackground, SCENE_RASTER_IMAGE_ID } from "./previewSvg";
 /**
  * Dashboard thumbnail rendering.
  *
@@ -22,6 +21,13 @@ const MAX_VECTOR_PREVIEW_CHARS = 512 * 1024;
 /** Longest edge of the raster thumbnail: ~2x a dashboard card. */
 const RASTER_MAX_PX = 640;
 
+/**
+ * `id` of the whole-scene raster. The dashboard's dark theme inverts vector
+ * previews and counter-inverts embedded photos; this image must be inverted
+ * like vector content, so `normalizePreviewSvg` leaves it untagged.
+ */
+export const SCENE_RASTER_IMAGE_ID = "excalidash-scene-raster";
+
 type ExcalidrawExports = Pick<
   typeof import("@excalidraw/excalidraw"),
   "exportScene"
@@ -34,12 +40,13 @@ export type RenderPreviewArgs = {
   exportPadding?: number;
 };
 
-const previewConfig = (appState: RenderPreviewArgs["appState"], padding = 10) => ({
-  padding,
-  theme: "light" as const,
-  canvasBackgroundColor: isDefaultPreviewBackground(appState.viewBackgroundColor)
-    ? false as const
-    : appState.viewBackgroundColor,
+const previewConfig = ({ appState, exportPadding }: RenderPreviewArgs) => ({
+  padding: exportPadding,
+  theme: appState.exportWithDarkMode ? ("dark" as const) : ("light" as const),
+  canvasBackgroundColor:
+    appState.exportBackground === false
+      ? (false as const)
+      : appState.viewBackgroundColor,
 });
 
 const liveCount = (elements: readonly any[]) =>
@@ -59,12 +66,13 @@ const encodeWebp = async (canvas: HTMLCanvasElement): Promise<string> => {
 
 const renderRaster = async (
   excalidraw: ExcalidrawExports,
-  { elements, appState, files, exportPadding }: RenderPreviewArgs,
+  args: RenderPreviewArgs,
 ): Promise<string> => {
+  const { elements, appState, files } = args;
   const canvas = await excalidraw.exportScene({
     type: "canvas",
     data: { elements, appState, files },
-    config: { ...previewConfig(appState, exportPadding), maxWidthOrHeight: RASTER_MAX_PX },
+    config: { ...previewConfig(args), maxWidthOrHeight: RASTER_MAX_PX },
   });
   // Throws on a tainted canvas (e.g. cross-origin S3 redirects); the caller
   // falls back to the vector path.
@@ -103,10 +111,16 @@ export const renderPreviewSvg = async (
   }
   // Thumbnail-sized images: embedding originals made previews tens of MB.
   const previewFiles = await buildPreviewFiles(args.elements, args.files);
+  // Fonts stay inlined: Sites shows previews in an <img>, which cannot use the
+  // page's fonts.
   const svg = await excalidraw.exportScene({
     type: "svg",
-    data: { elements: args.elements, appState: args.appState, files: previewFiles as typeof args.files },
-    config: { ...previewConfig(args.appState, args.exportPadding), embedScene: false },
+    data: {
+      elements: args.elements,
+      appState: args.appState,
+      files: previewFiles as any,
+    },
+    config: previewConfig(args),
   });
   assertCurrentPreviewThumbnailGeneration(generation);
   const vector = serializeVector ? serializeVector(svg) : svg.outerHTML;

@@ -1,4 +1,3 @@
-import { translate } from "../../i18n";
 import { compressDroppedImagePayload } from "../../utils/imageCompression";
 
 export const MULTI_IMAGE_DROP_GAP = 25;
@@ -16,6 +15,21 @@ export const createDroppedId = (): string =>
   typeof crypto.randomUUID === "function"
     ? crypto.randomUUID()
     : `dropped-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+
+export const createOriginalImageId = async (file: File): Promise<string> => {
+  try {
+    const digest = await crypto.subtle.digest(
+      "SHA-1",
+      await file.arrayBuffer(),
+    );
+    const hash = Array.from(new Uint8Array(digest), (byte) =>
+      byte.toString(16).padStart(2, "0"),
+    ).join("");
+    return `original-${hash}`;
+  } catch {
+    return createDroppedId();
+  }
+};
 
 export type DropViewport = { height: number; zoom: number };
 
@@ -54,10 +68,10 @@ const readFileAsDataURL = (file: File): Promise<string> =>
   new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onerror = () =>
-      reject(reader.error || new Error(translate("editor.drop.readFailed")));
+      reject(reader.error || new Error("Failed to read image file"));
     reader.onload = () => {
       if (typeof reader.result !== "string") {
-        reject(new Error(translate("editor.drop.readFailed")));
+        reject(new Error("Failed to read image file"));
         return;
       }
       resolve(reader.result);
@@ -83,7 +97,7 @@ const getImageDimensions = (
     };
     image.onerror = () => {
       URL.revokeObjectURL(objectUrl);
-      reject(new Error(translate("editor.drop.decodeFailed")));
+      reject(new Error("Failed to decode dropped image"));
     };
     image.src = objectUrl;
   });

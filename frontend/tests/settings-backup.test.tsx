@@ -84,7 +84,7 @@ afterEach(() => {
 
 describe("backup export dialogs", () => {
   it("labels a generic export failure correctly and retains the import error title", async () => {
-    vi.mocked(api.api.get).mockRejectedValue(new Error("Failed to export backup. Please try again."));
+    vi.mocked(api.api.get).mockRejectedValue(new Error("network offline"));
     await render();
     await exportBackup();
     expect(exportDialog().props.title).toBe("Backup Export Failed");
@@ -99,16 +99,55 @@ describe("backup export dialogs", () => {
     expect(link.click).not.toHaveBeenCalled();
   });
 
-  it("shows blob JSON errors without offering unsupported recovery", async () => {
+  it("reads blob JSON errors and requires an explicit choice for an incomplete recovery copy", async () => {
+    const message =
+      "Some drawing images have no stored bytes. This recovery copy is incomplete.";
+    vi.mocked(api.api.get)
+      .mockRejectedValueOnce({
+        isAxiosError: true,
+        response: {
+          status: 409,
+          data: new Blob(
+            [JSON.stringify({ code: "BACKUP_MISSING_IMAGES", message })],
+            { type: "application/json" },
+          ),
+        },
+      })
+      .mockResolvedValueOnce({
+        data: new Blob(["fixture archive"]),
+        headers: { "x-excalidash-missing-images": "4" },
+      });
+    await render();
+    await exportBackup();
+    expect(exportDialog().props.title).toBe("Backup Export Failed");
+    expect(exportDialog().props.message).toBe(message);
+    expect(exportDialog().props.confirmText).toBe("Export Recovery Copy");
+    expect(api.api.get).toHaveBeenCalledTimes(1);
+    expect(link.click).not.toHaveBeenCalled();
+    await act(async () => {
+      exportDialog().props.onConfirm();
+    });
+    await act(async () => {});
+    expect(api.api.get).toHaveBeenLastCalledWith("/export/excalidash", {
+      responseType: "blob",
+      params: { recovery: "1" },
+    });
+    expect(link.click).toHaveBeenCalledOnce();
+    expect(link.download).toMatch(/^excalidash-recovery-.*\.excalidash$/);
+    expect(exportDialog().props.title).toBe("Recovery Copy Exported");
+    expect(exportDialog().props.message).toContain("4 missing images");
+    expect(exportDialog().props.message).toContain("incomplete backup");
+  });
+
+  it("does not offer recovery for a storage outage or malformed blob error", async () => {
     vi.mocked(api.api.get).mockRejectedValue({
       isAxiosError: true,
-      response: { status: 409, data: new Blob([JSON.stringify({ error: "Image unavailable" })]) },
+      response: { status: 500, data: new Blob(["not JSON"]) },
     });
     await render();
     await exportBackup();
-    expect(exportDialog().props.message).toBe("Image unavailable");
-    expect(exportDialog().props.showCancel).toBe(false);
-    expect(api.api.get).toHaveBeenCalledOnce();
-    expect(link.click).not.toHaveBeenCalled();
+    expect(exportDialog().props.title).toBe("Backup Export Failed");
+    expect(exportDialog().props.confirmText).toBe("OK");
+    expect(api.api.get).toHaveBeenCalledTimes(1);
   });
 });

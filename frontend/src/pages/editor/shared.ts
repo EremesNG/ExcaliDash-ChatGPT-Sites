@@ -1,9 +1,11 @@
+import { sortByOrderKey } from "../../utils/orderKeys";
 import {
   applyElementOrder,
-  getElementContentSig,
+  matchesElementContent,
   reconcileElements,
+  snapshotElementContent,
+  type CommittedScene,
 } from "../../utils/sync";
-export { getElementContentSig } from "../../utils/sync";
 
 export const getElementOrder = (elements: readonly any[]): string[] =>
   elements
@@ -68,6 +70,8 @@ type BuildRemoteSceneUpdateInput = {
   elementOrder?: readonly string[] | null;
   lastSyncedFiles?: Record<string, any>;
   incomingFiles?: Record<string, any>;
+  committedScene?: CommittedScene;
+  hasRemovals?: boolean;
   /**
    * Undo-stack behavior for element updates. Remote peer edits default to
    * NEVER so another user's edits are not added to this editor's undo stack.
@@ -96,6 +100,8 @@ export const buildRemoteSceneUpdate = ({
   elementOrder = null,
   lastSyncedFiles = {},
   incomingFiles = {},
+  committedScene,
+  hasRemovals = false,
   captureUpdate = CAPTURE_UPDATE_NEVER,
 }: BuildRemoteSceneUpdateInput): {
   sceneUpdate: RemoteSceneUpdate | null;
@@ -121,17 +127,22 @@ export const buildRemoteSceneUpdate = ({
     : lastSyncedFiles;
   const hasElementOrder =
     Array.isArray(elementOrder) && elementOrder.length > 0;
-  const shouldUpdateElements = pendingElements.length > 0 || hasElementOrder;
+  const shouldUpdateElements =
+    pendingElements.length > 0 || hasElementOrder || hasRemovals;
 
   if (shouldUpdateElements) {
-    let mergedElements = reconcileElements(
+    const reconciled = reconcileElements(
       localElements,
       pendingElements,
       localAppState,
     );
-    if (hasElementOrder) {
-      mergedElements = applyElementOrder(mergedElements, elementOrder);
-    }
+    const keptElements =
+      committedScene?.withoutRemoved(reconciled, localAppState) ?? reconciled;
+    const mergedElements =
+      sortByOrderKey(keptElements) ??
+      (hasElementOrder
+        ? applyElementOrder(keptElements, elementOrder)
+        : keptElements);
 
     return {
       sceneUpdate: {
@@ -178,8 +189,8 @@ export const haveSameElements = (
     if (left.id !== right.id) return false;
     if ((left.version ?? 0) !== (right.version ?? 0)) return false;
     if ((left.versionNonce ?? 0) !== (right.versionNonce ?? 0)) return false;
-    // Live edits can keep revision metadata stable until commit. Compare content
-    // too, so the first edit isn't mistaken for an unchanged hydration snapshot.
+    // Some Excalidraw interactions (notably drag/resize) can update geometry while
+    // keeping version/versionNonce stable until commit; `updated` catches those frames.
     const leftUpdated =
       typeof left.updated === "number"
         ? left.updated
@@ -189,7 +200,13 @@ export const haveSameElements = (
         ? right.updated
         : Number(right.updated) || 0;
     if (leftUpdated !== rightUpdated) return false;
-    if (getElementContentSig(left) !== getElementContentSig(right)) return false;
+    // The first live edit can keep all revision metadata; without comparing
+    // content it would pass for the unchanged hydration snapshot.
+    if (
+      left !== right &&
+      !matchesElementContent(snapshotElementContent(left), right)
+    )
+      return false;
   }
   return true;
 };
@@ -419,5 +436,21 @@ export const getColorFromString = (str: string): string => {
   return COLORS[Math.abs(hash) % COLORS.length];
 };
 
-// Bound imported geometry before computing a safe drop placement.
+// Viewport bounds a peer reports, [minX, minY, maxX, maxY] in scene
+// coordinates. Followers jump to whatever bounds the followed person reports,
+// so reject anything that could overflow into an Infinity/NaN scroll position
+// and blank the canvas. Keep in sync with the server's sceneBounds.ts.
 export const MAX_SCENE_COORDINATE = 1e8;
+export const isSceneBounds = (
+  value: unknown,
+): value is [number, number, number, number] =>
+  Array.isArray(value) &&
+  value.length === 4 &&
+  value.every(
+    (n) =>
+      typeof n === "number" &&
+      Number.isFinite(n) &&
+      Math.abs(n) <= MAX_SCENE_COORDINATE,
+  ) &&
+  value[0] <= value[2] &&
+  value[1] <= value[3];

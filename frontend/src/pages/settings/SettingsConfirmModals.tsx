@@ -2,8 +2,8 @@ import type React from "react";
 import { ConfirmModal } from "../../components/ConfirmModal";
 import * as api from "../../api";
 import { useLocale } from "../../context/useLocale";
-import { formatDateTime, formatNumber } from "../../locales/format";
-import { getApiErrorMessage } from "../../utils/getApiErrorMessage";
+import type { TranslationKey } from "../../i18n";
+import { formatDateTime } from "../../i18n/format";
 
 type LegacyDbImportConfirmation = {
   isOpen: boolean;
@@ -25,13 +25,12 @@ type BackupImportConfirmation = {
     excalidashBackendVersion: string | null;
     collections: number;
     drawings: number;
+    missingImages: number;
   };
 };
 
 type DialogState = { isOpen: boolean; message: string };
-
 type SuccessDialogState = { isOpen: boolean; message: React.ReactNode };
-
 type AuthToggleConfirm = { isOpen: boolean; nextEnabled: boolean | null };
 
 type SettingsConfirmModalsProps = {
@@ -54,8 +53,12 @@ type SettingsConfirmModalsProps = {
   >;
   backupImportSuccess: boolean;
   setBackupImportSuccess: React.Dispatch<React.SetStateAction<boolean>>;
-  backupExportError: DialogState;
-  closeBackupExportError: () => void;
+  backupExportDialog: DialogState & {
+    canRecover: boolean;
+    titleKey: TranslationKey;
+  };
+  closeBackupExportDialog: () => void;
+  exportRecoveryCopy: () => void;
   backupImportError: DialogState;
   setBackupImportError: React.Dispatch<React.SetStateAction<DialogState>>;
   setBackupImportLoading: React.Dispatch<React.SetStateAction<boolean>>;
@@ -77,41 +80,50 @@ export const SettingsConfirmModals = ({
   setBackupImportConfirmation,
   backupImportSuccess,
   setBackupImportSuccess,
-  backupExportError,
-  closeBackupExportError,
+  backupExportDialog,
+  closeBackupExportDialog,
+  exportRecoveryCopy,
   backupImportError,
   setBackupImportError,
   setBackupImportLoading,
 }: SettingsConfirmModalsProps) => {
-  const { t, plural, locale } = useLocale();
+  const { locale, t } = useLocale();
   return (
     <>
       <ConfirmModal
         isOpen={legacyDbImportConfirmation.isOpen}
-        title={t("settings.legacy.confirmTitle")}
+        title={t("settings.legacyDb.title")}
         message={
-          <div className="space-y-2 text-left">
-            <div>
-              {t("settings.legacy.confirmDescription")}
-            </div>
+          <div className="space-y-2">
+            <div>{t("settings.legacyDb.description")}</div>
             {legacyDbImportConfirmation.info && (
               <div className="space-y-1 text-sm text-slate-700 dark:text-neutral-200">
-                <div>{t("settings.legacy.drawings", { count: formatNumber(legacyDbImportConfirmation.info.drawings, locale) })}</div>
                 <div>
-                  {t("settings.legacy.collections", { count: formatNumber(legacyDbImportConfirmation.info.collections, locale) })}
+                  {t("settings.legacyDb.drawings", {
+                    count: legacyDbImportConfirmation.info.drawings,
+                  })}
                 </div>
                 <div>
-                  {t("settings.legacy.migration", { migration: legacyDbImportConfirmation.info.legacyLatestMigration || t("settings.values.unknown") })}
+                  {t("settings.legacyDb.collections", {
+                    count: legacyDbImportConfirmation.info.collections,
+                  })}
                 </div>
                 <div>
-                  {t("settings.legacy.currentMigration", { migration: legacyDbImportConfirmation.info.currentLatestMigration || t("settings.values.unknown") })}
+                  {t("settings.legacyDb.legacyMigration")}{" "}
+                  {legacyDbImportConfirmation.info.legacyLatestMigration ||
+                    t("common.unknown")}
+                </div>
+                <div>
+                  {t("settings.legacyDb.currentMigration")}{" "}
+                  {legacyDbImportConfirmation.info.currentLatestMigration ||
+                    t("common.unknown")}
                 </div>
               </div>
             )}
           </div>
         }
-        confirmText={t("settings.legacy.merge")}
-        cancelText={t("settings.actions.cancel")}
+        confirmText={t("settings.legacyDb.confirm")}
+        cancelText={t("common.cancel")}
         onConfirm={async () => {
           const file = legacyDbImportConfirmation.file;
           if (!file) return;
@@ -131,36 +143,48 @@ export const SettingsConfirmModals = ({
             });
             setImportSuccess({
               isOpen: true,
-              message: t("settings.legacy.successSummary", {
-                collectionsCreated: formatNumber(response.data.collections.created, locale),
-                collectionsUpdated: formatNumber(response.data.collections.updated, locale),
-                drawingsCreated: formatNumber(response.data.drawings.created, locale),
-                drawingsUpdated: formatNumber(response.data.drawings.updated, locale),
+              message: t("settings.legacyDb.imported", {
+                collectionsCreated: response.data.collections.created,
+                collectionsUpdated: response.data.collections.updated,
+                drawingsCreated: response.data.drawings.created,
+                drawingsUpdated: response.data.drawings.updated,
               }),
             });
           } catch (err: unknown) {
-            setImportError({ isOpen: true, message: getApiErrorMessage(err, t("settings.errors.importLegacy")) });
+            let message = t("settings.errors.importLegacyDb");
+            if (api.isAxiosError(err)) {
+              message =
+                err.response?.data?.message ||
+                err.response?.data?.error ||
+                message;
+            }
+            setImportError({ isOpen: true, message });
           }
         }}
         onCancel={() =>
-          setLegacyDbImportConfirmation({ isOpen: false, file: null, info: null })
+          setLegacyDbImportConfirmation({
+            isOpen: false,
+            file: null,
+            info: null,
+          })
         }
       />
       <ConfirmModal
         isOpen={importError.isOpen}
-        title={t("settings.import.failed")}
-        message={<div className="whitespace-pre-line">{importError.message}</div>}
-        confirmText={t("settings.actions.ok")}
+        title={t("settings.importFailed")}
+        message={importError.message}
+        confirmText={t("common.ok")}
         showCancel={false}
         isDangerous={false}
+        variant="error"
         onConfirm={() => setImportError({ isOpen: false, message: "" })}
         onCancel={() => setImportError({ isOpen: false, message: "" })}
       />
       <ConfirmModal
         isOpen={importSuccess.isOpen}
-        title={t("settings.import.success")}
-        message={<div className="whitespace-pre-line">{importSuccess.message}</div>}
-        confirmText={t("settings.actions.ok")}
+        title={t("settings.importSuccessful")}
+        message={importSuccess.message}
+        confirmText={t("common.ok")}
         showCancel={false}
         isDangerous={false}
         variant="success"
@@ -171,25 +195,27 @@ export const SettingsConfirmModals = ({
         isOpen={authToggleConfirm.isOpen}
         title={
           authToggleConfirm.nextEnabled
-            ? t("settings.auth.enableTitle")
-            : t("settings.auth.disableTitle")
+            ? t("settings.authToggle.enableTitle")
+            : t("settings.authToggle.disableTitle")
         }
         message={
           authToggleConfirm.nextEnabled ? (
-            t("settings.auth.enableDescription")
+            t("settings.authToggle.enableMessage")
           ) : (
-            <div className="space-y-2 text-left">
-              <div>
-                {t("settings.auth.disableDescription")}
-              </div>
+            <div className="space-y-2">
+              <div>{t("settings.authToggle.disableMessage")}</div>
               <div className="font-semibold text-rose-700 dark:text-rose-300">
-                {t("settings.auth.recommendation")}
+                {t("settings.authToggle.recommendation")}
               </div>
             </div>
           )
         }
-        confirmText={authToggleConfirm.nextEnabled ? t("settings.auth.enable") : t("settings.actions.continue")}
-        cancelText={t("settings.actions.cancel")}
+        confirmText={
+          authToggleConfirm.nextEnabled
+            ? t("settings.enable")
+            : t("common.continue")
+        }
+        cancelText={t("common.cancel")}
         isDangerous={!authToggleConfirm.nextEnabled}
         onConfirm={async () => {
           const nextEnabled = authToggleConfirm.nextEnabled;
@@ -207,19 +233,10 @@ export const SettingsConfirmModals = ({
       />
       <ConfirmModal
         isOpen={authDisableFinalConfirmOpen}
-        title={t("settings.auth.finalTitle")}
-        message={
-          <div className="space-y-2 text-left">
-            <div>
-              {t("settings.auth.finalDescription")}
-            </div>
-            <div className="font-semibold text-rose-700 dark:text-rose-300">
-              {t("settings.auth.privateWarning")}
-            </div>
-          </div>
-        }
-        confirmText={t("settings.auth.disableConfirm")}
-        cancelText={t("settings.auth.keepEnabled")}
+        title={t("settings.authFinal.title")}
+        message={t("settings.authFinal.message")}
+        confirmText={t("authSetup.disable")}
+        cancelText={t("settings.authFinal.keepEnabled")}
         isDangerous
         onConfirm={async () => {
           setAuthDisableFinalConfirmOpen(false);
@@ -232,16 +249,22 @@ export const SettingsConfirmModals = ({
         title={t("settings.backup.confirmTitle")}
         message={
           backupImportConfirmation.info
-            ? t("settings.backup.confirmSummary", {
-                collections: plural("settings.backup.collections", backupImportConfirmation.info.collections),
-                drawings: plural("settings.backup.drawings", backupImportConfirmation.info.drawings),
-                version: backupImportConfirmation.info.formatVersion,
-                date: formatDateTime(backupImportConfirmation.info.exportedAt, locale) || t("settings.backup.unknownDate"),
-              })
-            : t("settings.backup.confirmDescription")
+            ? t("settings.backup.confirmMessage", {
+                collections: backupImportConfirmation.info.collections,
+                drawings: backupImportConfirmation.info.drawings,
+                formatVersion: backupImportConfirmation.info.formatVersion,
+                exportedAt: formatDateTime(
+                  backupImportConfirmation.info.exportedAt,
+                  locale,
+                ),
+              }) +
+              (backupImportConfirmation.info.missingImages
+                ? ` ${t("settings.backup.missingImages", { count: backupImportConfirmation.info.missingImages })}`
+                : "")
+            : t("settings.backup.confirmMessageGeneric")
         }
-        confirmText={t("settings.actions.import")}
-        cancelText={t("settings.actions.cancel")}
+        confirmText={t("settings.backup.import")}
+        cancelText={t("common.cancel")}
         isDangerous={false}
         onConfirm={async () => {
           const file = backupImportConfirmation.file;
@@ -265,7 +288,14 @@ export const SettingsConfirmModals = ({
             setBackupImportSuccess(true);
           } catch (err: unknown) {
             console.error("Backup import failed:", err);
-            setBackupImportError({ isOpen: true, message: getApiErrorMessage(err, t("settings.errors.importBackup")) });
+            let message = t("settings.errors.importBackup");
+            if (api.isAxiosError(err)) {
+              message =
+                err.response?.data?.message ||
+                err.response?.data?.error ||
+                message;
+            }
+            setBackupImportError({ isOpen: true, message });
             setBackupImportConfirmation({
               isOpen: false,
               file: null,
@@ -281,9 +311,9 @@ export const SettingsConfirmModals = ({
       />
       <ConfirmModal
         isOpen={backupImportSuccess}
-        title={t("settings.backup.successTitle")}
-        message={t("settings.backup.successDescription")}
-        confirmText={t("settings.actions.ok")}
+        title={t("settings.backup.importedTitle")}
+        message={t("settings.backup.importedMessage")}
+        confirmText={t("common.ok")}
         showCancel={false}
         isDangerous={false}
         variant="success"
@@ -291,23 +321,38 @@ export const SettingsConfirmModals = ({
         onCancel={() => setBackupImportSuccess(false)}
       />
       <ConfirmModal
-        isOpen={backupExportError.isOpen}
-        title={t("settings.backup.exportFailedTitle")}
-        message={backupExportError.message}
-        confirmText={t("settings.actions.ok")}
-        showCancel={false}
+        isOpen={backupExportDialog.isOpen}
+        title={t(backupExportDialog.titleKey)}
+        message={backupExportDialog.message}
+        confirmText={
+          backupExportDialog.canRecover
+            ? t("settings.backup.exportRecovery")
+            : t("common.ok")
+        }
+        cancelText={t("common.cancel")}
+        showCancel={backupExportDialog.canRecover}
         isDangerous={false}
-        onConfirm={closeBackupExportError}
-        onCancel={closeBackupExportError}
+        variant={
+          backupExportDialog.titleKey === "settings.backup.exportFailedTitle"
+            ? "error"
+            : "warning"
+        }
+        onConfirm={
+          backupExportDialog.canRecover
+            ? exportRecoveryCopy
+            : closeBackupExportDialog
+        }
+        onCancel={closeBackupExportDialog}
       />
       <ConfirmModal
         isOpen={backupImportError.isOpen}
         title={t("settings.backup.failedTitle")}
         message={backupImportError.message}
-        confirmText={t("settings.actions.ok")}
+        confirmText={t("common.ok")}
         cancelText=""
         showCancel={false}
         isDangerous={false}
+        variant="error"
         onConfirm={() => setBackupImportError({ isOpen: false, message: "" })}
         onCancel={() => setBackupImportError({ isOpen: false, message: "" })}
       />

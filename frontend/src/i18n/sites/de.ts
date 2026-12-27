@@ -1,0 +1,90 @@
+import type { SitesMessages } from "./en";
+
+export const de: SitesMessages = {
+  "sites.share.title": "Persönliche Site",
+  "sites.share.drawingNotice":
+    "Diese App ist privat und mit deinem ChatGPT-Konto verknüpft. Öffne dieselbe Zeichnung in einer anderen angemeldeten Sitzung, um Änderungen zu synchronisieren. Externe Freigabelinks sind in dieser privaten Edition nicht verfügbar.",
+  "sites.share.collectionNotice":
+    "Sammlungen gehören zu deinem ChatGPT-Konto. Externes Teilen ist in dieser privaten Edition nicht verfügbar.",
+  "sites.auth.title": "Authentifizierung",
+  "sites.auth.managed": "Von ChatGPT Sites verwaltet",
+  "sites.legacyImport.description":
+    "Importiere .excalidraw, altes JSON oder ZIP. SQLite-Datenbanken musst du zuerst aus dem ursprünglichen ExcaliDash exportieren.",
+  "sites.history.retention":
+    "Versionen bleiben erhalten, bis die Zeichnung endgültig gelöscht wird",
+  "sites.grid.step": "Rasterschritt",
+  "sites.avatar.label": "Profilbild von {name}",
+  "sites.editor.title": "Excalidraw-Editor",
+  "sites.editor.checking": "excalidraw.com wird geprüft…",
+  "sites.editor.failed": "excalidraw.com konnte nicht geprüft werden",
+  "sites.editor.unavailable":
+    "excalidraw.com konnte nicht geprüft werden · festgelegte Version",
+  "sites.editor.match": "Gleicher Build wie excalidraw.com · Version",
+  "sites.editor.newer": "excalidraw.com verwendet einen neueren Build",
+  "sites.editor.different": "excalidraw.com verwendet einen anderen Build",
+  "sites.editor.update": "Update verfügbar",
+  "sites.editor.commitLink":
+    "Commit {commit} auf GitHub (öffnet einen neuen Tab)",
+  "errors.INVALID_NAME": "Ungültiger Name",
+  "errors.REQUEST_TOO_LARGE": "Anfrage zu groß",
+  "errors.INVALID_JSON": "Ungültiges JSON",
+  "errors.INTERNAL_ERROR": "Interner Serverfehler",
+  "errors.AUTH_REQUIRED": "Melde dich mit ChatGPT an",
+  "errors.CSRF_ORIGIN_REJECTED": "Ursprung der Anfrage abgelehnt (CSRF)",
+  "errors.DRAWING_NOT_FOUND": "Zeichnung nicht gefunden",
+  "errors.INVALID_COLLECTION": "Ungültige Sammlung",
+  "errors.COLLECTION_NOT_FOUND": "Sammlung nicht gefunden",
+  "errors.SCENE_UNAVAILABLE": "Szenendatei nicht verfügbar",
+  "errors.INVALID_FILES": "Ungültige Dateien",
+  "errors.INVALID_FILE_ID": "Ungültige Datei-ID",
+  "errors.INVALID_FILE": "Ungültige Datei",
+  "errors.INVALID_IMAGE": "Ungültiges Bild",
+  "errors.IMAGE_TOO_LARGE": "Bild zu groß",
+  "errors.UNTRUSTED_IMAGE_REFERENCE": "Nicht vertrauenswürdige Bildreferenz",
+  "errors.IMAGE_MISSING": "Bild fehlt",
+  "errors.INVALID_ELEMENTS": "Ungültige Elemente",
+  "errors.INVALID_APP_STATE": "Ungültiger App-Zustand",
+  "errors.VERSION_CONFLICT":
+    "Diese Zeichnung wurde geändert. Lade sie neu und versuche es erneut.",
+  "errors.INVALID_SCENE_CHANGES": "Ungültige Szenenänderungen",
+  "errors.DELTA_MISMATCH":
+    "Diese Änderungen passen nicht zur gespeicherten Zeichnung. Lade sie neu und versuche es erneut.",
+  "errors.AUTH_MANAGED_BY_SITES":
+    "Die Authentifizierung wird von ChatGPT Sites verwaltet",
+  "errors.METHOD_NOT_ALLOWED": "Methode nicht erlaubt",
+  "errors.INVALID_LIBRARY": "Ungültige Bibliothek",
+  "errors.SITE_PRIVATE":
+    "Diese persönliche Site ist privat; ändere die Zielgruppe in den Zugriffseinstellungen von Sites",
+  "errors.FILE_NOT_FOUND": "Datei nicht gefunden",
+  "errors.BACKUP_IMAGE_MISSING": "Ein Bild der Sicherung fehlt",
+  "errors.ARCHIVE_REQUIRED": "Archiv erforderlich",
+  "errors.ARCHIVE_UPLOAD_TOO_LARGE": "Archiv zu groß (maximal 20 MB)",
+  "errors.INVALID_ARCHIVE": "Ungültiges Archiv",
+  "errors.ARCHIVE_TOO_MANY_ENTRIES": "Das Archiv enthält zu viele Einträge",
+  "errors.UNSAFE_ARCHIVE_PATH": "Unsicherer Pfad im Archiv",
+  "errors.ARCHIVE_EXPANDED_TOO_LARGE":
+    "Das Archiv ist entpackt größer als 40 MB",
+  "errors.MANIFEST_MISSING": "Manifest fehlt",
+  "errors.INVALID_MANIFEST": "Ungültiges Manifest",
+  "errors.ARCHIVE_CONTENT_TOO_LARGE": "Archivinhalt zu groß",
+  "errors.DUPLICATE_MANIFEST_IDS": "Doppelte IDs im Manifest",
+  "errors.UNSAFE_DRAWING_PATH": "Unsicherer Zeichnungspfad",
+  "errors.DRAWING_MISSING_FROM_ARCHIVE": "Zeichnung fehlt im Archiv",
+  "errors.DRAWING_TOO_LARGE": "Zeichnung zu groß",
+  "errors.INVALID_DRAWING_JSON": "Ungültiges Zeichnungs-JSON",
+  "errors.INVALID_DRAWING": "Ungültige Zeichnung",
+  "errors.INVALID_SESSION": "Ungültige Sitzung",
+  "errors.INVALID_EVENT": "Ungültiges Ereignis",
+  "errors.EVENT_TOO_LARGE": "Ereignis zu groß",
+  "errors.INVALID_IMAGE_TYPE": "Ungültiger Bildtyp",
+  "errors.SNAPSHOT_NOT_FOUND": "Version nicht gefunden",
+  "errors.IMAGE_UNAVAILABLE": "Bild nicht verfügbar",
+  "errors.FEATURE_UNAVAILABLE":
+    "Diese Funktion ist auf dieser privaten persönlichen Site nicht verfügbar",
+  "errors.ENDPOINT_NOT_FOUND": "API-Endpunkt nicht gefunden",
+  "errors.INVALID_GZIP": "Ungültiger gzip-Inhalt",
+  "errors.UNSUPPORTED_CONTENT_ENCODING": "Nicht unterstützte Inhaltskodierung",
+  "errors.INVALID_PREFERENCES": "Ungültige Einstellungen",
+  "errors.DRAWING_NOT_TRASHED":
+    "Die Zeichnung befindet sich nicht mehr im Papierkorb",
+};

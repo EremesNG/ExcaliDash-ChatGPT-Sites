@@ -7,7 +7,8 @@ import { HistoryPreviewCanvas } from "../src/pages/editor/HistoryPreviewCanvas";
 import { useEditorChrome } from "../src/pages/editor/useEditorChrome";
 import { useEditorPersistence } from "../src/pages/editor/useEditorPersistence";
 import { useEditorCommands } from "../src/pages/editor/useEditorCommands";
-import { ShareModal as PersonalShareModal, UpstreamShareModal as ShareModal } from "../src/components/ShareModal";
+import { ShareModal } from "../src/components/ShareModal";
+import { ShareModal as PersonalShareModal } from "../src/components/SitesShareNotice";
 import * as api from "../src/api";
 import { exportScene } from "@excalidraw/excalidraw";
 import { saveDrawingKeepalive } from "../src/pages/editor/keepaliveSave";
@@ -64,6 +65,14 @@ vi.mock("../src/context/AuthContext", () => ({
 }));
 vi.mock("../src/components/LanguageSelector", () => ({
   LanguageSelector: () => null,
+}));
+vi.mock("../src/pages/editor/slides/Presenter", () => ({
+  PresentMenuItem: () => null,
+  SlidesPresenter: () => null,
+}));
+vi.mock("../src/pages/editor/slides/SlidesPanel", () => ({
+  SlidesSidebar: () => null,
+  SlidesTrigger: () => null,
 }));
 vi.mock("../src/components/GridStepSelector", () => ({
   GridStepSelector: () => null,
@@ -151,7 +160,6 @@ function persistenceHarness() {
   };
   const refs = {
     hasSceneChangesSinceLoad: ref(true),
-    lastAcceptedAppState: ref<Record<string, unknown>>({}),
     currentDrawingVersion: ref<number | null>(1),
     debouncedSave: ref(null),
     excalidrawAPI: ref(liveAPI),
@@ -289,13 +297,8 @@ describe("persisted thumbnails", () => {
       });
       expect(exportScene).toHaveBeenCalledWith({
         type: "svg",
-        data: { elements: liveElements, appState, files: {} },
-        config: {
-          padding: 10,
-          theme: "light",
-          canvasBackgroundColor: expected,
-          embedScene: false,
-        },
+        data: expect.objectContaining({ elements: liveElements, files: {} }),
+        config: { theme: "light", canvasBackgroundColor: expected },
       });
       expect(api.saveDrawing).toHaveBeenCalledWith("drawing", {
         preview: "<svg />",
@@ -363,13 +366,8 @@ describe("isolated history preview", () => {
     });
     expect(exportScene).toHaveBeenCalledWith({
       type: "svg",
-      data: { elements: liveElements, appState: liveAppState, files: {} },
-      config: {
-        padding: 10,
-        theme: "light",
-        canvasBackgroundColor: false,
-        embedScene: false,
-      },
+      data: expect.objectContaining({ elements: liveElements, files: {} }),
+      config: { theme: "light", canvasBackgroundColor: false },
     });
     expect(saveDrawingKeepalive).toHaveBeenCalledWith(
       "drawing",

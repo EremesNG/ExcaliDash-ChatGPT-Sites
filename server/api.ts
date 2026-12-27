@@ -1,8 +1,15 @@
 import JSZip from "jszip";
 import upstream from "../upstream.json";
 import { API_ERROR_CODES, type ApiErrorMessage } from "./error-codes";
+import { applyScenePatch, buildRestoredElements, carryBoardDefaultStyle, hasValidBoardDefaultStyle, isDefaultElementStyle, isScenePatch, type SceneElement } from "./scene";
 // Sites adapter: original REST contracts, D1 metadata/CAS, immutable R2 scenes.
 const MAX_JSON = 16 * 1024 * 1024;
+type DrawingRow = {id:string;name:string;version:number;userId:string;collectionId:string|null;sceneKey:string;createdAt:string;updatedAt:string};
+type Scene = {elements:SceneElement[];appState:Record<string,unknown>;files:Record<string,unknown>;preview:string|null};
+type DrawingWrite = Partial<Scene>&{name?:unknown;collectionId?:string|null;version?:number;expectedVersion?:number};
+const EVENT_TTL = 60_000;
+// Larger deltas are not relayed: peers read the saved scene instead.
+const MAX_DELTA_EVENT = 512 * 1024;
 const json = (data: unknown, status = 200) => Response.json(data, {status,headers:{'Cache-Control':'no-store','X-Content-Type-Options':'nosniff'}});
 // Call only after identity, ownership, and existence checks have succeeded.
 function privateHeaders(etag:string,extra:HeadersInit={}){
@@ -26,7 +33,8 @@ async function privateJson(req:Request,data:unknown){
  headers.set('Content-Type','application/json');
  return new Response(bytes,{headers});
 }
-class HttpError extends Error { constructor(public status:number,public message:ApiErrorMessage){super(message)} }
+class HttpError extends Error { constructor(public status:number,public message:ApiErrorMessage,public details?:Record<string,unknown>){super(message)} }
+const conflict = (currentVersion:number,message:ApiErrorMessage='VERSION_CONFLICT') => new HttpError(409,message,{currentVersion});
 const assert = (value:any, status:number, message:ApiErrorMessage):void => { if(!value) throw new HttpError(status,message); };
 const uid = () => crypto.randomUUID();
 const now = () => new Date().toISOString();
@@ -108,7 +116,7 @@ export async function api(req:Request,env:any):Promise<Response>{
  try { return await route(req,env); } catch(e:any){
   if(!(e instanceof HttpError)) console.error('Sites API error',e);
   const error=e instanceof HttpError?e.message:'Internal server error';
-  return json({error,code:API_ERROR_CODES[error]}, e instanceof HttpError?e.status:500);
+  return json({error,code:API_ERROR_CODES[error],...(e instanceof HttpError?e.details:undefined)}, e instanceof HttpError?e.status:500);
  }
 }
 async function route(req:Request,env:any):Promise<Response>{
@@ -116,7 +124,7 @@ async function route(req:Request,env:any):Promise<Response>{
  // Hosted identity headers are supplied by Sites, never by a browser parameter.
  const userId=req.headers.get('oai-authenticated-user-id') || (import.meta.env.DEV ? 'sites-preview-qa' : null);
  if(p.join('/')==='auth/status') return json({authEnabled:true,enabled:true,registrationEnabled:false,authMode:'oidc_enforced',oidcEnabled:true,oidcEnforced:true,oidcProvider:'ChatGPT',bootstrapRequired:false,authOnboardingRequired:false});
- if(p[0]==='csrf-token')return json({token:'sites-origin-validation',header:'x-csrf-token'});
+ if(p[0]==='csrf-token')return json({token:'<REDACTED>',header:'x-csrf-token'});
  assert(userId,401,'Sign in with ChatGPT');
  if(!['GET','HEAD','OPTIONS'].includes(method)) {
    const origin=req.headers.get('origin'); const site=req.headers.get('sec-fetch-site');
@@ -131,18 +139,63 @@ async function route(req:Request,env:any):Promise<Response>{
  const publicUser=()=>({id:user.id,email:user.email,name:user.name,role:'USER',mustResetPassword:false});
  const ownDrawing=async(id:string)=>{const d=await first('SELECT * FROM drawings WHERE id=? AND userId=?',id,userId);assert(d,404,'Drawing not found');return d;};
  const checkCollection=async(id:any)=>{assert(id===null||id==='trash'||typeof id==='string',400,'Invalid collection'); if(id&&id!=='trash')assert(await first('SELECT id FROM collections WHERE id=? AND userId=?',id,userId),404,'Collection not found');};
- const readScene=async(d:any)=>{const o=await bucket.get(d.sceneKey);assert(o,500,'Scene file unavailable');return o.json();};
+ // A preview save replaces the scene object of the same version, so a row read just before it needs a second look.
+ const readScene=async(d:Pick<DrawingRow,'id'|'version'|'sceneKey'>)=>{let o=await bucket.get(d.sceneKey);if(!o){const current=await first('SELECT sceneKey FROM drawings WHERE id=? AND userId=? AND version=?',d.id,userId,d.version);if(current&&current.sceneKey!==d.sceneKey)o=await bucket.get(current.sceneKey);}assert(o,500,'Scene file unavailable');return o.json();};
  const publicDrawing=async(d:any,include=true)=>({...d,sceneKey:undefined,accessLevel:'owner',creatorName:user.name,...(include?await readScene(d):{})});
  const fileUrl=(drawingId:string,fileId:string)=>`/api/files/${drawingId}/${fileId}`;
  const intern=async(id:string,input:any)=>{const out:any={}; assert(input&&typeof input==='object'&&!Array.isArray(input),400,'Invalid files');for(const [fid,entry] of Object.entries(input) as any){assert(safeId(fid),400,'Invalid file ID');assert(entry&&typeof entry==='object',400,'Invalid file'); const f={...entry,id:fid};const data=f.dataURL; if(typeof data==='string'&&data.startsWith('data:')){const match=/^data:(image\/(?:png|jpeg|webp|gif|svg\+xml|avif));base64,([A-Za-z0-9+/=\r\n]+)$/.exec(data);assert(match,400,'Invalid image'); const bytes=Uint8Array.from(atob(match![2]),c=>c.charCodeAt(0));assert(bytes.length<=10*1024*1024,413,'Image too large');const key=`${userId}/files/${id}/${fid}`;if(!await first('SELECT fileId FROM files WHERE drawingId=? AND fileId=?',id,fid))await bucket.put(key,bytes,{httpMetadata:{contentType:match![1]}});await run('INSERT INTO files(drawingId,fileId,objectKey,mimeType,size) VALUES(?,?,?,?,?) ON CONFLICT(drawingId,fileId) DO NOTHING',id,fid,key,match![1],bytes.length);f.dataURL=fileUrl(id,fid);f.mimeType=match![1];} else if(typeof data==='string'&&data.length){assert(data===fileUrl(id,fid),400,'Untrusted image reference');assert(await first('SELECT fileId FROM files WHERE drawingId=? AND fileId=?',id,fid),400,'Image is missing');}else continue;out[fid]=f;}return out;};
- const validateScene=(b:any)=>{if('elements'in b)assert(Array.isArray(b.elements)&&b.elements.every((e:any)=>e&&typeof e.id==='string'),400,'Invalid elements');if('appState'in b)assert(b.appState&&typeof b.appState==='object'&&!Array.isArray(b.appState),400,'Invalid appState');};
+ const validateScene=(b:any)=>{if('elements'in b)assert(Array.isArray(b.elements)&&b.elements.every((e:any)=>e&&typeof e.id==='string'),400,'Invalid elements');if('appState'in b)assert(b.appState&&typeof b.appState==='object'&&!Array.isArray(b.appState)&&hasValidBoardDefaultStyle(b.appState),400,'Invalid appState');};
  const create=async(b:any)=>{validateScene(b);const id=uid(),t=now(); await checkCollection(b.collectionId??null); const scene={elements:b.elements||[],appState:b.appState||{},files:await intern(id,b.files||{}),preview:typeof b.preview==='string'?b.preview:null};const key=`${userId}/scenes/${id}/${uid()}.json`;await bucket.put(key,JSON.stringify(scene),{httpMetadata:{contentType:'application/json'}});await run('INSERT INTO drawings(id,userId,name,collectionId,version,sceneKey,createdAt,updatedAt) VALUES(?,?,?,?,1,?,?,?)',id,userId,nameOf(b.name||'Untitled Drawing'),b.collectionId??null,key,t,t);return ownDrawing(id);};
- const save=async(d:any,b:any,replace=false)=>{validateScene(b);if(b.version!==undefined)assert(b.version===d.version,409,'VERSION_CONFLICT');const old=await readScene(d);if(b.collectionId!==undefined)await checkCollection(b.collectionId);const next={...old,...('elements'in b?{elements:b.elements}:{}),...('appState'in b?{appState:b.appState}:{}),...('preview'in b?{preview:b.preview}:{}),files:replace?b.files:{...old.files,...await intern(d.id,b.files||{})}};const key=`${userId}/scenes/${d.id}/${uid()}.json`,t=now();await bucket.put(key,JSON.stringify(next),{httpMetadata:{contentType:'application/json'}});
- // Snapshot the guarded revision and return the row this batch wrote, not a later writer's row.
- const [,write]=await db.batch([db.prepare('INSERT INTO snapshots(id,drawingId,version,sceneKey,createdAt) SELECT ?,id,version,sceneKey,? FROM drawings WHERE id=? AND userId=? AND version=?').bind(uid(),t,d.id,userId,d.version),db.prepare('UPDATE drawings SET name=COALESCE(?,name),collectionId=CASE WHEN ? THEN ? ELSE collectionId END,version=version+1,sceneKey=?,updatedAt=? WHERE id=? AND userId=? AND version=? RETURNING *').bind(b.name===undefined?null:nameOf(b.name),Number(b.collectionId!==undefined),b.collectionId??null,key,t,d.id,userId,d.version)]);
- const updated=write.results[0];
- if(!updated){await bucket.delete(key);throw new HttpError(409,'VERSION_CONFLICT');}return updated;};
- if(p[0]==='csrf-token')return json({token:'sites-origin-validation',header:'x-csrf-token'});
+ const putScene=async(drawingId:string,scene:Scene)=>{const key=`${userId}/scenes/${drawingId}/${uid()}.json`;await bucket.put(key,JSON.stringify(scene),{httpMetadata:{contentType:'application/json'}});return key;};
+ const currentVersion=async(d:DrawingRow)=>(await first('SELECT version FROM drawings WHERE id=? AND userId=?',d.id,userId))?.version??d.version;
+ const minimalDrawing=({id,name,version,userId,collectionId,createdAt,updatedAt}:DrawingRow)=>({id,name,version,userId,collectionId,createdAt,updatedAt,accessLevel:'owner'});
+ // Every new scene revision goes through here: CAS on the version, a history snapshot and an event with the delta, or without it when other tabs have to read the scene.
+ const commitScene=async(d:DrawingRow,scene:Scene,meta:DrawingWrite={},delta?:object)=>{
+  const name=meta.name===undefined?null:nameOf(meta.name),key=await putScene(d.id,scene),t=now();
+  const statements=[
+   db.prepare('INSERT INTO snapshots(id,drawingId,version,sceneKey,createdAt) SELECT ?,id,version,sceneKey,? FROM drawings WHERE id=? AND userId=? AND version=?').bind(uid(),t,d.id,userId,d.version),
+   // Return the row this batch wrote, not a later writer's row.
+   db.prepare('UPDATE drawings SET name=COALESCE(?,name),collectionId=CASE WHEN ? THEN ? ELSE collectionId END,version=version+1,sceneKey=?,updatedAt=? WHERE id=? AND userId=? AND version=? RETURNING *').bind(name,Number(meta.collectionId!==undefined),meta.collectionId??null,key,t,d.id,userId,d.version),
+  ];
+  const saved={drawingId:d.id,version:d.version+1},relayed=delta&&JSON.stringify({...delta,...saved});
+  const [event,payload]=relayed&&relayed.length<=MAX_DELTA_EVENT?['scene-delta',relayed]:['scene-saved',JSON.stringify(saved)];
+  const sender=req.headers.get('x-socket-id')||'';
+  statements.push(
+   db.prepare('DELETE FROM events WHERE drawingId=? AND createdAt<?').bind(d.id,Date.now()-EVENT_TTL),
+   db.prepare('INSERT INTO events(drawingId,sessionId,event,payload,createdAt) SELECT id,?,?,?,? FROM drawings WHERE id=? AND sceneKey=?').bind(safeId(sender)?sender:'server',event,payload,Date.now(),d.id,key),
+  );
+  const updated=(await db.batch(statements))[1].results[0];
+  if(!updated){await bucket.delete(key);throw conflict(await currentVersion(d));}
+  return updated;
+ };
+ const save=async(d:DrawingRow,b:DrawingWrite)=>{
+  validateScene(b);
+  if(b.version!==undefined&&b.version!==d.version)throw conflict(d.version);
+  if(b.collectionId!==undefined)await checkCollection(b.collectionId);
+  const old=await readScene(d);
+  const next={...old,files:{...old.files,...await intern(d.id,b.files||{})}};
+  if(b.elements)next.elements=b.elements;
+  if(b.appState)next.appState=carryBoardDefaultStyle(old.appState,b.appState);
+  if('preview'in b)next.preview=b.preview;
+  return commitScene(d,next,b);
+ };
+ // Name and collection are not part of the scene: like upstream, they keep its version.
+ const saveMetadata=async(d:DrawingRow,b:DrawingWrite)=>{
+  if(b.collectionId!==undefined)await checkCollection(b.collectionId);
+  const updated=await first('UPDATE drawings SET name=COALESCE(?,name),collectionId=CASE WHEN ? THEN ? ELSE collectionId END,updatedAt=? WHERE id=? AND userId=? AND version=COALESCE(?,version) RETURNING *',b.name===undefined?null:nameOf(b.name),Number(b.collectionId!==undefined),b.collectionId??null,now(),d.id,userId,b.version??null);
+  if(!updated)throw conflict(await currentVersion(d));
+  return updated;
+ };
+ // A thumbnail is derived data: no new version or snapshot, and a newer save wins over it.
+ const savePreview=async(d:DrawingRow,b:DrawingWrite)=>{
+  if(b.version!==undefined&&b.version!==d.version)throw conflict(d.version);
+  if(b.expectedVersion!==undefined&&b.expectedVersion!==d.version)return {...d,skipped:true};
+  const key=await putScene(d.id,{...await readScene(d),preview:b.preview??null});
+  const updated=await first('UPDATE drawings SET sceneKey=?,updatedAt=? WHERE id=? AND userId=? AND version=? AND sceneKey=? RETURNING *',key,now(),d.id,userId,d.version,d.sceneKey);
+  await bucket.delete(updated?d.sceneKey:key);
+  return updated??{...await ownDrawing(d.id),skipped:true};
+ };
+ if(p[0]==='csrf-token')return json({token:'<REDACTED>',header:'x-csrf-token'});
  if(p[0]==='auth'){
   if(p[1]==='me')return json({user:publicUser()});
   if(p[1]==='refresh')return json({ok:true});
@@ -151,7 +204,7 @@ async function route(req:Request,env:any):Promise<Response>{
    let preferences=JSON.parse(user.preferences);
    if(method==='PUT'){
     const b=await body(req);
-    assert(b&&typeof b==='object'&&!Array.isArray(b)&&(b.appendDroppedDrawings===undefined||typeof b.appendDroppedDrawings==='boolean'),400,'Invalid preferences');
+    assert(b&&typeof b==='object'&&!Array.isArray(b)&&(b.appendDroppedDrawings===undefined||typeof b.appendDroppedDrawings==='boolean')&&(b.defaultElementStyle===undefined||isDefaultElementStyle(b.defaultElementStyle)),400,'Invalid preferences');
     preferences={...preferences,...b};
     await run('UPDATE users SET preferences=? WHERE id=?',JSON.stringify(preferences),userId);
    }
@@ -208,14 +261,30 @@ async function route(req:Request,env:any):Promise<Response>{
   const d=await ownDrawing(p[1]);
   if(p[2]==='events'){
     const session=url.searchParams.get('sessionId')||'';assert(safeId(session),400,'Invalid session');
-    if(method==='GET'){const since=Math.max(0,Number(url.searchParams.get('since'))||0);const rows=await all('SELECT * FROM events WHERE drawingId=? AND id>? AND createdAt>? ORDER BY id LIMIT 200',d.id,since,Date.now()-60000);return json({events:rows.map((r:any)=>({...r,payload:JSON.parse(r.payload)}))});}
-    if(method==='POST'){const b=await body(req);assert(['element-update','cursor-move','user-activity'].includes(b.event),400,'Invalid event');assert(JSON.stringify(b.payload).length<1024*1024,413,'Event too large');await db.batch([db.prepare('DELETE FROM events WHERE drawingId=? AND createdAt<?').bind(d.id,Date.now()-60000),db.prepare('INSERT INTO events(drawingId,sessionId,event,payload,createdAt) VALUES(?,?,?,?,?)').bind(d.id,session,b.event,JSON.stringify({...b.payload,userId:session,drawingId:d.id,username:user.name}),Date.now())]);return json({ok:true});}
+    if(method==='GET'){const since=Math.max(0,Number(url.searchParams.get('since'))||0);
+     // Read both in one transaction so the version never runs ahead of its own delta event.
+     const [events,drawing]=await db.batch([db.prepare('SELECT * FROM events WHERE drawingId=? AND id>? AND createdAt>? ORDER BY id LIMIT 200').bind(d.id,since,Date.now()-EVENT_TTL),db.prepare('SELECT version FROM drawings WHERE id=? AND userId=?').bind(d.id,userId)]);
+     return json({events:events.results.map((r:any)=>({...r,payload:JSON.parse(r.payload)})),version:drawing.results[0]?.version??d.version});}
+    if(method==='POST'){const b=await body(req);assert(['element-update','cursor-move','user-activity'].includes(b.event),400,'Invalid event');assert(JSON.stringify(b.payload).length<1024*1024,413,'Event too large');await db.batch([db.prepare('DELETE FROM events WHERE drawingId=? AND createdAt<?').bind(d.id,Date.now()-EVENT_TTL),db.prepare('INSERT INTO events(drawingId,sessionId,event,payload,createdAt) VALUES(?,?,?,?,?)').bind(d.id,session,b.event,JSON.stringify({...b.payload,userId:session,drawingId:d.id,username:user.name}),Date.now())]);return json({ok:true});}
   }
   if(p[2]==='files'&&p[3]&&method==='PUT'){assert(safeId(p[3]),400,'Invalid file ID');const mime=req.headers.get('content-type')?.split(';')[0]||'';assert(/^image\/(png|jpeg|webp|gif|svg\+xml|avif)$/.test(mime),400,'Invalid image type');const bytes=await req.arrayBuffer();assert(bytes.byteLength<=10*1024*1024,413,'Image too large');const key=`${userId}/files/${d.id}/${p[3]}`;const existing=await first('SELECT fileId FROM files WHERE drawingId=? AND fileId=?',d.id,p[3]);if(!existing){await bucket.put(key,bytes,{httpMetadata:{contentType:mime}});await run('INSERT OR IGNORE INTO files(drawingId,fileId,objectKey,mimeType,size) VALUES(?,?,?,?,?)',d.id,p[3],key,mime,bytes.byteLength);}return json({url:fileUrl(d.id,p[3])});}
   if(p[2]==='preview'){const preview={preview:(await readScene(d)).preview??null,updatedAt:Date.parse(d.updatedAt)};return method==='GET'?privateJson(req,preview):json(preview);}
   if(p[2]==='history'){
-    if(!p[3]){const rows=await all('SELECT id,version,createdAt FROM snapshots WHERE drawingId=? ORDER BY version DESC',d.id);const offset=Number(url.searchParams.get('offset'))||0,limit=Math.min(100,Number(url.searchParams.get('limit'))||50);return json({snapshots:rows.slice(offset,offset+limit),totalCount:rows.length,retentionDays:null});}
-    const s=await first('SELECT * FROM snapshots WHERE id=? AND drawingId=?',p[3],d.id);assert(s,404,'Snapshot not found');const scene=await readScene(s);if(p[4]==='restore'&&method==='POST'){const restored=await publicDrawing(await save(d,{...scene},true));await run('INSERT INTO events(drawingId,sessionId,event,payload,createdAt) VALUES(?,?,?,?,?)',d.id,'server','drawing-server-update',JSON.stringify({drawingId:d.id}),Date.now());return json(restored);}return json({...s,sceneKey:undefined,...scene});
+    if(!p[3]){const rows=await all('SELECT id,version,createdAt FROM snapshots WHERE drawingId=? ORDER BY version DESC',d.id);const offset=Math.max(0,Number(url.searchParams.get('offset'))||0),limit=Math.min(200,Math.max(1,Number(url.searchParams.get('limit'))||50));return json({snapshots:rows.slice(offset,offset+limit),totalCount:rows.length,retentionDays:null});}
+    const s=await first('SELECT * FROM snapshots WHERE id=? AND drawingId=?',p[3],d.id);assert(s,404,'Snapshot not found');const scene=await readScene(s);if(p[4]==='restore'&&method==='POST'){const current=await readScene(d);return json(await publicDrawing(await commitScene(d,{elements:buildRestoredElements(scene.elements,current.elements),appState:carryBoardDefaultStyle(current.appState,scene.appState,true),files:{...current.files,...scene.files},preview:null})));}return json({...s,sceneKey:undefined,...scene});
+  }
+  if(p[2]==='scene'){
+   assert(method==='PATCH',405,'Method not allowed');
+   const b=await body(req);
+   assert(isScenePatch(b),400,'Invalid scene changes');
+   validateScene(b);
+   if(b.baseVersion!==d.version)throw conflict(d.version);
+   const old=await readScene(d),files=await intern(d.id,b.files||{});
+   const elements=applyScenePatch(old.elements,b);
+   if(!elements)throw conflict(d.version,'DELTA_MISMATCH');
+   const appState=b.appState&&carryBoardDefaultStyle(old.appState,b.appState);
+   const {baseVersion,upserts,removedIds,moves}=b;
+   return json(minimalDrawing(await commitScene(d,{...old,elements,appState:appState??old.appState,files:{...old.files,...files}},{},{baseVersion,upserts,removedIds,...(moves?.length?{moves}:{}),...(appState?{appState}:{}),...(Object.keys(files).length?{files}:{})})));
   }
   if(p[2]==='duplicate'&&method==='POST'){const scene=await readScene(d);const embedded:any={};for(const [fid,f]of Object.entries(scene.files) as any){const record=await first('SELECT * FROM files WHERE drawingId=? AND fileId=?',d.id,fid);assert(record,500,'Image unavailable');const obj=await bucket.get(record.objectKey);assert(obj,500,'Image unavailable');embedded[fid]={...f,dataURL:await toDataURL(obj,record.mimeType)};}return json(await publicDrawing(await create({...scene,files:embedded,name:d.name+' (copy)',collectionId:d.collectionId})));}
   if(p[2]==='permissions'&&method==='GET')return json({permissions:[],linkShares:[]});
@@ -232,19 +301,10 @@ async function route(req:Request,env:any):Promise<Response>{
   }
   if(method==='PUT'){
    const b=await body(req);
-   let updated;
-   // Metadata-only saves advance the drawing version without rewriting the scene.
-   if((b?.name!==undefined||b?.collectionId!==undefined)&&!('elements'in b||'appState'in b||'files'in b||'preview'in b)){
-    if(b.version!==undefined)assert(b.version===d.version,409,'VERSION_CONFLICT');
-    if(b.collectionId!==undefined)await checkCollection(b.collectionId);
-    const [write]=await db.batch([db.prepare('UPDATE drawings SET name=COALESCE(?,name),collectionId=CASE WHEN ? THEN ? ELSE collectionId END,version=version+1,updatedAt=? WHERE id=? AND userId=? AND version=? RETURNING *').bind(b.name===undefined?null:nameOf(b.name),Number(b.collectionId!==undefined),b.collectionId??null,now(),d.id,userId,d.version)]);
-    updated=write.results[0];
-    assert(updated,409,'VERSION_CONFLICT');
-   }else updated=await save(d,b);
-   if(/(?:^|[,;\s])return=minimal(?:$|[,;\s])/i.test(req.headers.get('Prefer')||'')){
-    const {id,name,version,userId,collectionId,createdAt,updatedAt}=updated;
-    return json({id,name,version,userId,collectionId,createdAt,updatedAt,accessLevel:'owner'});
-   }
+   const writes=(...fields:string[])=>fields.some(field=>b?.[field]!==undefined);
+   const saver=writes('elements','appState','files')?save:!writes('preview')?saveMetadata:writes('name','collectionId')?save:savePreview;
+   const updated=await saver(d,b);
+   if(/(?:^|[,;\s])return=minimal(?:$|[,;\s])/i.test(req.headers.get('Prefer')||''))return json({...minimalDrawing(updated),...(updated.skipped?{skipped:true}:{})});
    return json(await publicDrawing(updated));
   }
   if(method==='DELETE'){

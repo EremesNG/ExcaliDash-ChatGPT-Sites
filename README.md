@@ -8,8 +8,8 @@ and R2 scene and image storage. This fork is independently maintained.
 
 | Component | Current baseline |
 | --- | --- |
-| ExcaliDash | [0.7.0](docs/upstream-release-0.7.0.md) (`b692be20aea76519c19e9874d95163887066f036`) |
-| Excalidraw editor | `0.18.0-6917251`, excalidraw.com `release` build `6917251` (2026-12-17); pinned independently of ExcaliDash 0.7.0's `^0.18.1` |
+| ExcaliDash | [0.8.0](docs/upstream-release-0.8.0.md) (`24a6137f57e8cfa67abf8054e2bb8bd44eb176d9`) |
+| Excalidraw editor | `0.18.0-6917251`, excalidraw.com `release` build `6917251` (2026-12-17); pinned independently of ExcaliDash 0.8.0's `^0.18.1` |
 | Sites runtime | Vinext build integration and Cloudflare Worker |
 
 The pinned editor includes sticky notes, Bucket Fill and lasso selection.
@@ -21,10 +21,13 @@ excalidraw.com. See the [editor update procedure](docs/UPDATES.md#actualizar-el-
 - Original dashboard, drawing editor, collections, search and sorting.
 - Autosave with version checks and conflict reconciliation.
 - Version history, preview and restore.
+- Slides from frames, with a presenter view and PDF/PowerPoint export.
+- Default style for new shapes, per account and per board.
+- Local scene cache and drafts that recover unsaved edits.
 - Private image uploads and downloads, drawing duplication and trash.
 - Per-user Excalidraw library and preferences.
-- English and Spanish UI with a shared app/editor language selection in Settings;
-  the first visit follows your browser language.
+- English, French, Spanish, German, Japanese and Chinese UI with a shared app/editor
+  language selection in Settings; the first visit follows your browser language.
 - `.excalidraw` import/export and upstream-compatible `.excalidash` ZIP backups.
 - Cross-session collaboration through authenticated HTTP polling.
 
@@ -76,8 +79,8 @@ file references and short-lived collaboration events. R2 stores immutable scene
 revisions and image bytes. Atomic D1 batches and optimistic version checks protect
 concurrent saves; history references remain available until permanent drawing deletion.
 
-Collaboration uses one-second event polling, throttled cursors and five-second
-persisted-scene recovery. It is suitable for multiple sessions of the same account;
+Collaboration uses one-second event polling, throttled cursors and saved scene
+deltas; a session that misses a delta reads the saved scene. It is suitable for multiple sessions of the same account;
 it does not provide a persistent Socket.IO server or WebSocket latency.
 
 ## Limits and differences from upstream

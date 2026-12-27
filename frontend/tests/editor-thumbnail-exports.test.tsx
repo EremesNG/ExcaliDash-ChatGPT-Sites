@@ -59,12 +59,11 @@ describe("import thumbnails", () => {
       const svg = await makeSvgPreview(elements, appState, files);
       expect(exportScene).toHaveBeenCalledWith({
         type: "svg",
-        data: { elements, appState, files },
+        data: expect.objectContaining({ elements, files }),
         config: {
           padding: 10,
           theme: "light",
           canvasBackgroundColor: expected,
-          embedScene: false,
         },
       });
       expect(svg.outerHTML).toBe('<svg data-preview="scene" />');
@@ -104,14 +103,13 @@ describe("dashboard thumbnails", () => {
         type: "svg",
         data: {
           elements: [{ ...elements[0], status: "saved" }],
-          appState,
+          appState: expect.anything(),
           files,
         },
         config: {
           padding: 10,
           theme: "light",
           canvasBackgroundColor: expected,
-          embedScene: false,
         },
       });
       expect(renderer!.root.findByType("output").children).toEqual([

@@ -53,7 +53,7 @@ export const LanguageSelector: React.FC<LanguageSelectorProps> = ({
       }}
     >
       <span style={{ fontSize: 13, flexShrink: 0 }}>
-        {t("common.language.label")}
+        {t("settings.language")}
       </span>
       <select
         value={langCode}
@@ -68,7 +68,7 @@ export const LanguageSelector: React.FC<LanguageSelectorProps> = ({
           color: "var(--color-on-surface)",
           cursor: "pointer",
         }}
-        aria-label={t("common.language.label")}
+        aria-label={t("settings.language")}
       >
         {languages.map((lang) => (
           <option key={lang.code} value={lang.code}>

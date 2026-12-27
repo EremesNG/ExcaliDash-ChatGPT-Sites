@@ -1,11 +1,12 @@
 import React, { useLayoutEffect, useState } from "react";
 import ShallowRenderer from "react-test-renderer/shallow";
 import { Editor } from "../src/pages/Editor";
-import { exportScene, restoreAppState } from "@excalidraw/excalidraw";
+import { restoreAppState } from "@excalidraw/excalidraw";
 import { act, create, type ReactTestRenderer } from "react-test-renderer";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "../src/api";
 import { reloadAndReconcile } from "../src/pages/editor/reconcileSave";
+import { createSceneBase } from "../src/pages/editor/sceneBase";
 import { useEditorPersistence } from "../src/pages/editor/useEditorPersistence";
 import { useEditorSceneLoader } from "../src/pages/editor/useEditorSceneLoader";
 import { useEditorCollaboration } from "../src/pages/editor/useEditorCollaboration";
@@ -28,6 +29,9 @@ vi.mock("../src/api/client", () => ({
 vi.mock("../src/api", () => ({
   getDrawing: vi.fn(),
   saveDrawing: vi.fn(),
+  // Scene patches are covered against the Worker in adapter.integration.mjs.
+  isScenePatchSupported: vi.fn(() => false),
+  patchDrawingScene: vi.fn(),
   isAxiosError: (error: any) => Boolean(error.response),
 }));
 vi.mock("../src/utils/imageCompression", () => ({
@@ -66,7 +70,7 @@ const makeHarness = (initial = [element("local")]) => {
     }),
   };
   const refs = {
-    lastAcceptedAppState: ref<Record<string, unknown>>(appState),
+    sceneBase: ref(createSceneBase(1, initial, appState, {})),
     currentDrawingVersion: ref<number | null>(1),
     debouncedSave: ref(null),
     excalidrawAPI: ref<any>(editor),
@@ -81,6 +85,7 @@ const makeHarness = (initial = [element("local")]) => {
     latestElements: ref<readonly any[]>(initial),
     latestFiles: ref<any>({}),
     saveQueue: ref(Promise.resolve()),
+    socket: ref<any>(null),
     suspiciousBlankLoad: ref(false),
     uploadedRefs: ref({}),
   };
@@ -119,6 +124,9 @@ const makeHarness = (initial = [element("local")]) => {
       refs.latestElements.current = elements;
       if (localEdit) refs.localSceneRevision.current++;
     },
+    attachSocket: (socket: unknown) => {
+      refs.socket.current = socket;
+    },
     get persistence() {
       return persistence;
     },
@@ -152,7 +160,7 @@ const stubCollaborationGlobals = () => {
 };
 const me = { id: "same-user", name: "User", initials: "U", color: "red" };
 function CollaborationSession({ h }: { h: ReturnType<typeof makeHarness> }) {
-  useEditorCollaboration({
+  const { socketRef } = useEditorCollaboration({
     drawingId: "drawing", me, isReady: true,
     excalidrawAPI: h.refs.excalidrawAPI,
     latestElementsRef: h.refs.latestElements,
@@ -161,6 +169,12 @@ function CollaborationSession({ h }: { h: ReturnType<typeof makeHarness> }) {
     lastSyncedElementOrderRef: React.useRef(null),
     recordElementVersion: React.useCallback(() => {}, []),
     onAccessDenied: React.useCallback(() => {}, []),
+    currentDrawingVersionRef: h.refs.currentDrawingVersion,
+    latestAppStateRef: h.refs.latestAppState,
+    sceneBaseRef: h.refs.sceneBase,
+  });
+  React.useLayoutEffect(() => {
+    h.attachSocket(socketRef.current);
   });
   return <h.Harness />;
 }
@@ -195,199 +209,139 @@ const makeLoader = (h: ReturnType<typeof makeHarness>): Parameters<typeof useEdi
     h.refs.excalidrawAPI.current = h.editor;
   },
 });
-describe("delayed scene-save acknowledgement", () => {
-  it("saves a newer grid toggle and element edit after polling its own unacknowledged commit", async () => {
+// The Worker as two tabs see it: CAS saves, and polling for events and version.
+const makeServer = (initial: any) => {
+  const state = {
+    scene: structuredClone({ version: 1, files: {}, accessLevel: "owner", ...initial }),
+    events: [] as any[],
+    commits: [] as Array<[number | undefined, number]>,
+    beforeAck: undefined as Promise<unknown> | undefined,
+  };
+  vi.mocked(api.getDrawing).mockImplementation(
+    async () => structuredClone(state.scene) as never,
+  );
+  vi.mocked(pollingClient.get).mockImplementation(async () => ({
+    data: { events: structuredClone(state.events), version: state.scene.version },
+  }));
+  vi.mocked(api.saveDrawing).mockImplementation(async (_id, write, options) => {
+    if (write.version !== state.scene.version) {
+      state.commits.push([write.version, 409]);
+      throw { response: { status: 409, data: { currentVersion: state.scene.version } } };
+    }
+    state.commits.push([write.version, 200]);
+    const version = state.scene.version + 1;
+    state.scene = structuredClone({
+      ...state.scene, version, elements: write.elements, appState: write.appState,
+    });
+    state.events.push({
+      id: version, sessionId: options?.socketId ?? "server", event: "scene-saved",
+      payload: { version }, createdAt: Date.now(),
+    });
+    await state.beforeAck;
+    return { version } as never;
+  });
+  return state;
+};
+const openTab = (elements: any[], initial: Record<string, unknown>) => {
+  const h = makeHarness(elements);
+  const local = { ...initial };
+  h.refs.sceneBase.current = createSceneBase(1, elements, initial, {});
+  h.editor.getAppState = () => local as never;
+  h.editor.updateScene.mockImplementation((scene: any) => {
+    if (scene.elements) h.setLive(scene.elements, false);
+    Object.assign(local, scene.appState);
+  });
+  const save = () => h.persistence.debouncedSave(
+    "drawing", h.editor.getSceneElementsIncludingDeleted(), local, {},
+  );
+  return Object.assign(h, { local, save });
+};
+const tick = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
+
+describe("collaborative saves on the Sites transport", () => {
+  const canvas = { viewBackgroundColor: "#ffffff", gridSize: 20, gridModeEnabled: false };
+
+  it("keeps changes made while its own save is still unacknowledged", async () => {
     stubCollaborationGlobals();
     const original = element("local", 1, { x: 0 });
     const edited = { ...original, x: 100 };
-    const h = makeHarness([original]);
-    const local = { ...appState, gridModeEnabled: false, gridSize: 20 };
-    h.refs.lastAcceptedAppState.current = { ...local };
-    h.editor.getAppState = () => local;
-    h.editor.updateScene.mockImplementation((scene) => {
-      if (scene.elements) h.setLive(scene.elements, false);
-      Object.assign(local, scene.appState);
-    });
-    let stored = { version: 1, elements: [original], appState: { ...local }, files: {} };
-    const ack = deferred<{ version: number }>();
-    vi.mocked(api.getDrawing).mockImplementation(async () => structuredClone(stored) as never);
-    const polledVersions: number[] = [];
-    vi.mocked(pollingClient.get).mockImplementation(async (url) => {
-      if (url.endsWith("/events")) return { data: { events: [] } };
-      polledVersions.push(stored.version);
-      return { data: structuredClone(stored) };
-    });
-    vi.mocked(api.saveDrawing).mockImplementation(async (_id, write) => {
-      expect(write.version).toBe(stored.version);
-      stored = {
-        ...stored,
-        version: stored.version + 1,
-        elements: structuredClone(write.elements) as typeof stored.elements,
-        appState: structuredClone(write.appState) as typeof local,
-      };
-      return (stored.version === 2 ? ack.promise : { version: stored.version }) as never;
-    });
+    const server = makeServer({ elements: [original], appState: canvas });
+    const ack = deferred<void>();
+    server.beforeAck = ack.promise;
+    const h = openTab([original], canvas);
     await mount(() => <CollaborationSession h={h} />);
-    const tick = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
-    local.gridModeEnabled = true;
-    h.persistence.debouncedSave("drawing", [original], local, {});
+    await tick(50);
+
+    h.local.gridModeEnabled = true;
+    h.save();
     await tick(1100);
-    expect(stored).toMatchObject({ version: 2, appState: { gridModeEnabled: true } });
-    expect(h.refs.savedSceneRevision.current).toBe(0);
+    expect(server.scene).toMatchObject({ version: 2, appState: { gridModeEnabled: true } });
 
-    local.gridModeEnabled = false;
+    h.local.gridModeEnabled = false;
     h.setLive([edited]);
-    h.persistence.debouncedSave("drawing", [edited], local, {});
-    await tick(5000);
+    h.save();
+    await tick(6000);
     expect(h.editor.getSceneElementsIncludingDeleted()).toEqual([edited]);
-    expect(stored.version).toBe(2);
-    expect(polledVersions).toContain(2);
-    const versionBeforeAck = h.refs.currentDrawingVersion.current;
-    await act(async () => {
-      ack.resolve({ version: 2 });
-      await h.refs.saveQueue.current;
-    });
+    expect(h.local.gridModeEnabled).toBe(false);
 
-    expect(stored.version).toBe(3);
-    expect(stored.elements).toEqual([edited]);
+    server.beforeAck = undefined;
+    ack.resolve();
+    await tick(100);
+    await act(async () => { await h.refs.saveQueue.current; });
+    expect(server.commits).toEqual([[1, 200], [2, 200]]);
+    expect(server.scene.elements).toEqual([edited]);
+    expect(server.scene.appState).toMatchObject({ gridModeEnabled: false });
     expect(h.refs.savedSceneRevision.current).toBe(h.refs.localSceneRevision.current);
-    expect([local.gridModeEnabled, stored.appState.gridModeEnabled]).toEqual([false, false]);
-    expect(versionBeforeAck).toBe(1);
   });
-});
-describe("persisted scene settings", () => {
-  it.each([
-    ["first", "autosave"], ["first", "queued explicit save"],
-    ["last", "autosave"], ["last", "queued explicit save"],
-  ])("applies peer settings only on reload or retry when saving the background %s via %s", async (order, mode) => {
+
+  it("applies settings a peer reset to their defaults, and keeps them on the next save", async () => {
     stubCollaborationGlobals();
     const rectangle = element("initial");
-    const ellipse = element("peer", 1, { type: "ellipse" });
-    const localShape = element("local-only", 1, { type: "diamond" });
-    const initial = { viewBackgroundColor: "#ffffff", gridSize: 20, gridModeEnabled: false };
-    const a = makeHarness([rectangle]);
-    const b = makeHarness([rectangle]);
-    const aState = { ...initial, gridStep: 5 };
-    const bState = { ...initial, gridStep: 8 };
-    for (const [h, local] of [[a, aState], [b, bState]] as const) {
-      h.refs.lastAcceptedAppState.current = initial;
-      h.editor.getAppState = () => local;
-      h.editor.updateScene.mockImplementation((scene) => {
-        if (scene.elements) h.setLive(scene.elements, false);
-        Object.assign(local, scene.appState);
-      });
-    }
-    let stored = {
-      version: 1, elements: [rectangle], appState: initial, files: {}, accessLevel: "owner",
-    };
-    const commits: Array<[number | undefined, number]> = [];
-    const previewCommits: number[] = [];
-    if (mode !== "autosave") {
-      vi.mocked(exportScene).mockResolvedValueOnce({ outerHTML: "<svg />" } as never);
-    }
-    vi.mocked(api.getDrawing).mockImplementation(async () => structuredClone(stored) as never);
-    vi.mocked(api.saveDrawing).mockImplementation(async (_id, write) => {
-      if (write.version !== stored.version) {
-        commits.push([write.version, 409]);
-        throw { response: { status: 409 } };
-      }
-      if (write.preview) {
-        stored.version++;
-        previewCommits.push(stored.version);
-        return { version: stored.version } as never;
-      }
-      stored = {
-        ...stored,
-        version: stored.version + 1,
-        elements: structuredClone(write.elements) as typeof stored.elements,
-        appState: structuredClone(write.appState) as typeof initial,
-      };
-      commits.push([write.version, 200]);
-      return { version: stored.version } as never;
-    });
-    vi.mocked(pollingClient.get).mockImplementation(async (url) => ({
-      data: url.endsWith("/events") ? { events: [] } : structuredClone(stored),
-    }));
-    await mount(() => <><CollaborationSession h={a} /><CollaborationSession h={b} /></>);
-    const tick = (ms: number) => act(async () => {
-      await vi.advanceTimersByTimeAsync(ms);
-    });
-    const saveA = () => {
-      if (mode === "autosave") {
-        a.persistence.debouncedSave("drawing", a.editor.getSceneElementsIncludingDeleted(), aState, {});
-      } else {
-        // Ctrl+S shares the scene save queue but also renders and writes a
-        // version-guarded preview after the scene save completes.
-        void a.persistence.enqueueSceneSave("drawing", a.editor.getSceneElementsIncludingDeleted(), aState, {}, {
-          suppressErrors: false,
-        }).then(() => a.persistence.savePreviewRef.current?.(
-          "drawing", a.refs.lastPersistedElements.current, aState, {}, {
-            expectedVersion: a.refs.currentDrawingVersion.current,
-            useSuppliedSnapshot: true,
-          },
-        ));
-      }
-    };
-    await tick(20);
-    aState.viewBackgroundColor = "#fffce8";
-    bState.gridModeEnabled = true;
-    bState.gridSize = 40;
-    b.setLive([rectangle, ellipse]);
-    if (order === "first") {
-      a.setLive([rectangle, localShape]);
-      saveA();
-    } else {
-      // A previous preview write advances only the version, forcing B to retry
-      // before A starts its own save against the now-stale local version.
-      stored.version++;
-    }
-    b.persistence.debouncedSave("drawing", [rectangle, ellipse], bState, {});
-    await tick(1300);
-    expect(commits).toEqual(order === "first"
-      ? [[1, 200], [1, 409], [mode === "autosave" ? 2 : 3, 200]]
-      : [[1, 409], [2, 200]]);
-    expect(a.editor.getSceneElementsIncludingDeleted()).toEqual(
-      order === "first" ? [rectangle, localShape] : [rectangle],
-    );
-    await tick(4700);
-    expect(a.editor.getSceneElementsIncludingDeleted()).toEqual(
-      expect.arrayContaining([rectangle, ellipse]),
-    );
-    expect(a.editor.getAppState()).toMatchObject({
-      viewBackgroundColor: "#fffce8", gridModeEnabled: false, gridSize: 20, gridStep: 5,
-    });
+    const custom = { viewBackgroundColor: "#ff0000", gridSize: 40, gridModeEnabled: true };
+    const server = makeServer({ elements: [rectangle], appState: custom });
+    const h = openTab([rectangle], custom);
+    await mount(() => <CollaborationSession h={h} />);
+    await tick(50);
+    // What restoring an old version with no stored settings leaves behind.
+    server.scene = { ...server.scene, version: 2, appState: {} };
+    await tick(6000);
+    expect(h.local).toMatchObject(canvas);
 
-    if (order === "last") {
-      a.setLive([rectangle, ellipse, localShape]);
-      saveA();
-      await tick(1300);
-      expect(commits.slice(-2)).toEqual([[1, 409], [3, 200]]);
-      expect(b.editor.getAppState()).toMatchObject({ viewBackgroundColor: "#ffffff" });
-    } else {
-      expect(b.editor.getAppState()).toMatchObject({
-        viewBackgroundColor: "#fffce8", gridModeEnabled: true, gridSize: 40, gridStep: 8,
-      });
-      const reloaded = makeHarness();
-      const loader = makeLoader(reloaded);
-      function ReloadedSession() {
-        useEditorSceneLoader(loader);
-        return null;
-      }
-      await act(async () => renderer?.unmount());
-      await mount(ReloadedSession);
-      expect(reloaded.editor.getAppState()).toMatchObject({
-        viewBackgroundColor: "#fffce8", gridModeEnabled: true, gridSize: 40,
-      });
-    }
-    expect(previewCommits).toEqual(mode === "autosave" ? [] : [order === "first" ? 3 : 5]);
-    expect(stored.appState).toEqual({
-      viewBackgroundColor: "#fffce8", gridModeEnabled: true, gridSize: 40,
-      gridStep: order === "first" ? 8 : 5,
-    });
-    expect(stored.elements).toHaveLength(3);
-    expect(stored.elements).toEqual(expect.arrayContaining([rectangle, ellipse, localShape]));
-    if (order === "last") {
-      expect(a.editor.getAppState()).toMatchObject({ ...stored.appState, gridStep: 5 });
+    h.setLive([rectangle, element("next")]);
+    h.save();
+    await tick(2000);
+    expect(server.scene).toMatchObject({ version: 3, appState: { viewBackgroundColor: "#ffffff", gridSize: 20 } });
+  });
+
+  it("converges two tabs that changed different settings and shapes at once", async () => {
+    stubCollaborationGlobals();
+    const rectangle = element("initial");
+    const ellipse = element("from-b", 1, { type: "ellipse" });
+    const diamond = element("from-a", 1, { type: "diamond" });
+    const server = makeServer({ elements: [rectangle], appState: canvas });
+    const a = openTab([rectangle], { ...canvas, gridStep: 5 });
+    const b = openTab([rectangle], { ...canvas, gridStep: 8 });
+    await mount(() => <><CollaborationSession h={a} /><CollaborationSession h={b} /></>);
+    await tick(50);
+
+    a.local.viewBackgroundColor = "#fffce8";
+    a.setLive([rectangle, diamond]);
+    a.save();
+    Object.assign(b.local, { gridModeEnabled: true, gridSize: 40 });
+    b.setLive([rectangle, ellipse]);
+    b.save();
+    await tick(15_000);
+
+    const settled = { viewBackgroundColor: "#fffce8", gridModeEnabled: true, gridSize: 40 };
+    expect(server.commits.filter(([, status]) => status === 200)).toHaveLength(2);
+    expect(server.scene.appState).toMatchObject(settled);
+    expect(server.scene.elements).toHaveLength(3);
+    for (const [tab, gridStep] of [[a, 5], [b, 8]] as const) {
+      expect(tab.local).toMatchObject({ ...settled, gridStep });
+      expect(tab.editor.getSceneElementsIncludingDeleted()).toHaveLength(3);
+      expect(tab.editor.getSceneElementsIncludingDeleted()).toEqual(
+        expect.arrayContaining([rectangle, ellipse, diamond]),
+      );
     }
   });
 });
@@ -399,12 +353,10 @@ describe("conflict reconciliation", () => {
     { kind: "array", remote: [] },
     { kind: "non-plain object", remote: new Date(0) },
   ])(
-    "leaves the accepted settings base and local state unchanged for $kind remote appState",
+    "leaves the local settings unchanged for $kind remote appState",
     async ({ remote }) => {
       const h = makeHarness();
-      const base = { viewBackgroundColor: "#ff0000" };
-      const local = { ...base, gridModeEnabled: true };
-      h.refs.lastAcceptedAppState.current = base;
+      const local = { viewBackgroundColor: "#ff0000", gridModeEnabled: true };
       h.editor.getAppState = () => local;
       vi.mocked(api.getDrawing).mockResolvedValueOnce({
         version: 2,
@@ -418,7 +370,6 @@ describe("conflict reconciliation", () => {
       );
 
       expect(merged?.appState).toEqual(local);
-      expect(h.refs.lastAcceptedAppState.current).toBe(base);
     },
   );
   it.each([
@@ -489,6 +440,27 @@ describe("conflict reconciliation", () => {
   });
 });
 describe("serialized saves", () => {
+  it("sends nothing when the scene already matches the confirmed version", async () => {
+    vi.mocked(api.isScenePatchSupported).mockReturnValue(true);
+    vi.mocked(api.patchDrawingScene).mockResolvedValue({ version: 2 } as never);
+    const h = makeHarness([element("local"), element("other")]);
+    await act(async () => {
+      renderer = create(<h.Harness />);
+    });
+    const save = () =>
+      h.persistence.enqueueSceneSave("drawing", h.editor.getSceneElementsIncludingDeleted(), appState);
+    await act(async () => save());
+    expect(api.patchDrawingScene).not.toHaveBeenCalled();
+    expect(api.saveDrawing).not.toHaveBeenCalled();
+    expect(h.refs.currentDrawingVersion.current).toBe(1);
+    expect(h.refs.savedSceneRevision.current).toBe(h.refs.localSceneRevision.current);
+
+    h.setLive([element("local", 2), element("other")]);
+    await act(async () => save());
+    expect(api.patchDrawingScene).toHaveBeenCalledTimes(1);
+    expect(h.refs.currentDrawingVersion.current).toBe(2);
+    vi.mocked(api.isScenePatchSupported).mockReturnValue(false);
+  });
   it.each([
     ["empty", {}, "#ffffff", 20],
     ["partially sparse", { gridSize: 40 }, "#ffffff", 40],
@@ -502,7 +474,7 @@ describe("serialized saves", () => {
     const h = makeHarness();
     const base = { viewBackgroundColor: "#ff0000", gridSize: 30, gridModeEnabled: false };
     const local = { ...base, gridModeEnabled: true };
-    h.refs.lastAcceptedAppState.current = base;
+    h.refs.sceneBase.current = createSceneBase(1, [element("local")], base, {});
     h.editor.getAppState = () => local;
     await mount(h.Harness);
     vi.mocked(api.saveDrawing).mockRejectedValueOnce({ response: { status: 409 } });
@@ -729,5 +701,63 @@ describe("concurrent element tie breaking", () => {
     expect(
       reconcileElements([newer], [element("shape", 3, { updated: 2, x: 2 })]),
     ).toEqual([newer]);
+  });
+});
+describe("board default style saves", () => {
+  const style = { strokeColor: "#1971c2", roughness: 0 };
+  const sentAppStates = () =>
+    vi.mocked(api.saveDrawing).mock.calls.map(([, body]) => body.appState);
+
+  it("never sends the board default on an ordinary save, so a tab opened before it was set cannot erase it", async () => {
+    const h = makeHarness();
+    await mount(h.Harness);
+    await act(async () => {
+      await h.persistence.enqueueSceneSave(
+        "drawing",
+        [element("local")],
+        { ...appState, defaultElementStyle: style },
+        {},
+      );
+    });
+    expect(sentAppStates()).toEqual([
+      { viewBackgroundColor: "#ffffff", gridSize: null },
+    ]);
+  });
+
+  it("sends the board default only with an explicit patch and keeps it on the conflict retry", async () => {
+    const h = makeHarness();
+    await mount(h.Harness);
+    vi.mocked(api.saveDrawing)
+      .mockRejectedValueOnce({ response: { status: 409 } })
+      .mockResolvedValueOnce({ version: 3 } as never);
+    vi.mocked(api.getDrawing).mockResolvedValue({
+      version: 2,
+      elements: [element("peer")],
+      files: {},
+      appState: { viewBackgroundColor: "#f8f9fa" },
+    } as never);
+    const save = h.persistence.enqueueSceneSave(
+      "drawing",
+      [element("local")],
+      appState,
+      {},
+      { suppressErrors: false, appStatePatch: { defaultElementStyle: style } },
+    );
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(500);
+      await save;
+    });
+    expect(sentAppStates()).toEqual([
+      {
+        viewBackgroundColor: "#ffffff",
+        gridSize: null,
+        defaultElementStyle: style,
+      },
+      {
+        viewBackgroundColor: "#f8f9fa",
+        gridSize: null,
+        defaultElementStyle: style,
+      },
+    ]);
   });
 });

@@ -25,7 +25,7 @@ export const UserAvatar: React.FC<UserAvatarProps> = ({
   return (
     <div
       className={clsx("playful-avatar", sizeClasses[size], className)}
-      aria-label={t("common.avatar.label", { name })}
+      aria-label={t("sites.avatar.label", { name })}
       role="img"
     >
       {getInitialsFromName(name)}

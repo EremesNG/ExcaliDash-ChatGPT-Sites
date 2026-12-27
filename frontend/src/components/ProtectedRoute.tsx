@@ -1,16 +1,16 @@
-import { useLocale } from "../context/useLocale";
 import React, { useEffect } from "react";
 import { Navigate, useLocation } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
 import { startOidcSignIn } from "../api";
+import { isOidcAutoLoginSuppressed } from "../utils/oidcLogout";
 import { AuthStatusErrorPanel } from "./AuthStatusErrorPanel";
+import { useLocale } from "../context/useLocale";
 
 interface ProtectedRouteProps {
   children: React.ReactNode;
 }
 
 export const ProtectedRoute: React.FC<ProtectedRouteProps> = ({ children }) => {
-  const { t } = useLocale();
   const location = useLocation();
   const {
     isAuthenticated,
@@ -23,6 +23,7 @@ export const ProtectedRoute: React.FC<ProtectedRouteProps> = ({ children }) => {
     authOnboardingRequired,
     user,
   } = useAuth();
+  const { t } = useLocale();
 
   const OidcRedirect: React.FC<{ returnTo: string }> = ({ returnTo }) => {
     useEffect(() => {
@@ -31,8 +32,8 @@ export const ProtectedRoute: React.FC<ProtectedRouteProps> = ({ children }) => {
 
     return (
       <div className="min-h-screen flex items-center justify-center">
-        <div className="text-gray-600 dark:text-gray-400">
-          {t("common.auth.redirecting")}
+        <div className="text-slate-600 dark:text-neutral-400">
+          {t("auth.redirectingToSignIn")}
         </div>
       </div>
     );
@@ -44,13 +45,14 @@ export const ProtectedRoute: React.FC<ProtectedRouteProps> = ({ children }) => {
         <AuthStatusErrorPanel
           message={authStatusError}
           onRetry={retryAuthStatus}
-          fullScreen
         />
       );
     }
     return (
       <div className="min-h-screen flex items-center justify-center">
-        <div className="text-gray-600 dark:text-gray-400">{t("common.auth.loading")}</div>
+        <div className="text-slate-600 dark:text-neutral-400">
+          {t("common.loading")}
+        </div>
       </div>
     );
   }
@@ -69,6 +71,14 @@ export const ProtectedRoute: React.FC<ProtectedRouteProps> = ({ children }) => {
     }
     if (oidcEnforced) {
       const returnTo = `${location.pathname}${location.search}${location.hash}`;
+      if (isOidcAutoLoginSuppressed()) {
+        return (
+          <Navigate
+            to={`/login?returnTo=${encodeURIComponent(returnTo)}`}
+            replace
+          />
+        );
+      }
       return <OidcRedirect returnTo={returnTo} />;
     }
 
