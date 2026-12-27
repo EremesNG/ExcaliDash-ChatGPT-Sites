@@ -96,9 +96,9 @@ de producto.
 
 ## Editor Excalidraw
 
-El editor se fija exactamente a `@excalidraw/excalidraw@0.18.0-4372494`, build de
-excalidraw.com del 4 de diciembre de 2026, commit
-`4372494df0805507ec302026cdc69ae76b9304dc` de la rama `release`, canal npm `next`.
+El editor se fija exactamente a `@excalidraw/excalidraw@0.18.0-6917251`, build de
+excalidraw.com del 17 de diciembre de 2026, commit
+`69172518099dde53f96febec45971759576f4c3a` de la rama `release`, canal npm `next`.
 Este pin es independiente del rango `^0.18.1` de ExcaliDash 0.7.0. Incluye notas
 adhesivas, Bucket Fill y selección con lazo; React permanece en 18.3.1. El conversor
 Mermaid pasa a 3.6.0 como dependencia del editor.

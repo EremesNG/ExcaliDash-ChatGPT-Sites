@@ -20,15 +20,15 @@ vi.mock("../src/utils/importUtils", () => ({ importLegacyFiles: vi.fn() }));
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT =
   true;
 
-const BUILT_VERSION = "0.18.0-4372494";
-const PINNED_COMMIT = "4372494df0805507ec302026cdc69ae76b9304dc";
+const BUILT_VERSION = "0.18.0-6917251";
+const PINNED_COMMIT = "69172518099dde53f96febec45971759576f4c3a";
 
 const pinned = {
   package: "@excalidraw/excalidraw",
   version: BUILT_VERSION,
   commit: PINNED_COMMIT,
-  shortCommit: "4372494",
-  releasedAt: "2026-12-04T16:38:34Z",
+  shortCommit: "6917251",
+  releasedAt: "2026-12-17T16:49:23Z",
 };
 const editorStatus = (
   patch: Partial<EditorStatus> = {},
@@ -36,12 +36,12 @@ const editorStatus = (
   data: {
     pinned,
     upstream: {
-      version: "0.18.0-4372494",
-      shortCommit: "4372494",
+      version: "0.18.0-6917251",
+      shortCommit: "6917251",
       releasedAt: pinned.releasedAt,
     },
     status: "match",
-    checkedAt: "2026-12-05T08:00:00.000Z",
+    checkedAt: "2026-12-18T08:00:00.000Z",
     sourceUrl: "https://excalidraw.com/version.json",
     ...patch,
   },
@@ -131,10 +131,10 @@ describe("Advanced settings — Excalidraw editor row", () => {
   it("keeps provider-less English text and UTC dates when utility callers use Spanish", async () => {
     setCurrentLocale("es");
     await openWith(editorStatus({
-      pinned: { ...pinned, releasedAt: "2026-12-04T00:30:00.000Z" },
+      pinned: { ...pinned, releasedAt: "2026-12-17T00:30:00.000Z" },
     }));
     expect(textOf(editorRow())).toContain("Same build as excalidraw.com");
-    expect(textOf(editorRow())).toContain("Dec 4, 2026");
+    expect(textOf(editorRow())).toContain("Dec 17, 2026");
   });
 
   it("is placed right after the Version row", async () => {
@@ -167,8 +167,8 @@ describe("Advanced settings — Excalidraw editor row", () => {
     await openWith(editorStatus({ status: "match" }));
     const text = textOf(editorRow());
     expect(text).toContain("Same build as excalidraw.com");
-    expect(text).toContain("release 4372494");
-    expect(text).toContain("Dec 4, 2026");
+    expect(text).toContain("release 6917251");
+    expect(text).toContain("Dec 17, 2026");
     expect(text).not.toContain("update available");
   });
 
@@ -179,14 +179,14 @@ describe("Advanced settings — Excalidraw editor row", () => {
         upstream: {
           version: "0.18.0-a1b2c3d",
           shortCommit: "a1b2c3d",
-          releasedAt: "2026-12-05T00:30:00.000Z",
+          releasedAt: "2026-12-18T00:30:00.000Z",
         },
       }),
     );
     const text = textOf(editorRow());
     expect(text).toContain("excalidraw.com runs a newer build");
     expect(text).toContain("a1b2c3d");
-    expect(text).toContain("Dec 5, 2026");
+    expect(text).toContain("Dec 18, 2026");
     expect(text).toContain("update available");
   });
 
@@ -197,14 +197,14 @@ describe("Advanced settings — Excalidraw editor row", () => {
         upstream: {
           version: "0.18.0-a1b2c3d",
           shortCommit: "a1b2c3d",
-          releasedAt: "2026-12-03T12:00:00.000Z",
+          releasedAt: "2026-12-16T12:00:00.000Z",
         },
       }),
     );
     const text = textOf(editorRow());
     expect(text).toContain("excalidraw.com runs a different build");
     expect(text).toContain("a1b2c3d");
-    expect(text).toContain("Dec 3, 2026");
+    expect(text).toContain("Dec 16, 2026");
     expect(text).not.toContain("update available");
   });
 
@@ -212,7 +212,7 @@ describe("Advanced settings — Excalidraw editor row", () => {
     await openWith(editorStatus({ status: "unavailable", upstream: null }));
     const text = textOf(editorRow());
     expect(text).toContain("Couldn't check excalidraw.com");
-    expect(text).toContain("pinned release 4372494");
+    expect(text).toContain("pinned release 6917251");
   });
 
   it("degrades to a plain message when the request itself fails", async () => {
@@ -234,8 +234,8 @@ describe("Advanced settings — Excalidraw editor row", () => {
     );
     expect(link.props.target).toBe("_blank");
     expect(link.props.rel).toBe("noopener noreferrer");
-    expect(link.props["aria-label"]).toBe("Commit 4372494 on GitHub (opens in a new tab)");
-    expect(textOf(link)).toBe("4372494");
+    expect(link.props["aria-label"]).toBe("Commit 6917251 on GitHub (opens in a new tab)");
+    expect(textOf(link)).toBe("6917251");
   });
 
   it("links the upstream commit by its short hash", async () => {
@@ -245,7 +245,7 @@ describe("Advanced settings — Excalidraw editor row", () => {
         upstream: {
           version: "0.18.0-a1b2c3d",
           shortCommit: "a1b2c3d",
-          releasedAt: "2026-12-05T00:30:00.000Z",
+          releasedAt: "2026-12-18T00:30:00.000Z",
         },
       }),
     );
